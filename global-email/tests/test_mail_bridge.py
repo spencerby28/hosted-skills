@@ -225,3 +225,21 @@ class PlainMessageHtmlTests(unittest.TestCase):
         self.assertIn("<p>Hi Victoria,</p>", html)
         self.assertIn("&amp; and &lt;angle&gt; brackets.<br>Second line.", html)
         self.assertEqual(html.count("<p>"), 3)
+
+
+class OutgoingAttachmentTests(unittest.TestCase):
+    def test_attachment_is_added_after_text_and_html(self):
+        with tempfile.TemporaryDirectory() as d:
+            pdf = Path(d) / "side-by-side.pdf"
+            pdf.write_bytes(b"%PDF-1.4 test")
+            m = mb.build_plain_message(from_addr=None, to="a@b.c", cc=None, bcc=None, subject="t", body="Hi\n", attachments=[str(pdf)])
+            self.assertEqual(m.get_content_type(), "multipart/mixed")
+            atts = list(m.iter_attachments())
+            self.assertEqual([a.get_filename() for a in atts], ["side-by-side.pdf"])
+            self.assertEqual(atts[0].get_content_type(), "application/pdf")
+            self.assertEqual(atts[0].get_content(), b"%PDF-1.4 test")
+            self.assertIn("<p>Hi</p>", m.get_body(("html",)).get_content())
+
+    def test_missing_attachment_refused(self):
+        with self.assertRaises(mb.BridgeError):
+            mb.build_plain_message(from_addr=None, to="a@b.c", cc=None, bcc=None, subject="t", body="Hi", attachments=["/nonexistent.pdf"])

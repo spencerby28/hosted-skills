@@ -11,6 +11,7 @@ from email.message import EmailMessage
 import html
 import imaplib
 import json
+import mimetypes
 import os
 from pathlib import Path
 import re
@@ -686,6 +687,7 @@ def build_plain_message(
     body: str,
     reply_to_message_id: str | None = None,
     references: str | None = None,
+    attachments: list[str] | None = None,
 ) -> EmailMessage:
     message = EmailMessage()
     if from_addr:
@@ -705,6 +707,12 @@ def build_plain_message(
     # An HTML alternative keeps Gmail from opening drafts in plain-text compose mode,
     # which hard-wraps the body at ~70 characters when the draft is sent.
     message.add_alternative(plain_to_html(body), subtype="html")
+    for path in attachments or []:
+        file = Path(path).expanduser()
+        if not file.is_file():
+            raise BridgeError(f"attachment not found: {path}")
+        maintype, _, subtype = (mimetypes.guess_type(file.name)[0] or "application/octet-stream").partition("/")
+        message.add_attachment(file.read_bytes(), maintype=maintype, subtype=subtype, filename=file.name)
     return message
 
 
@@ -728,6 +736,7 @@ def gmail_create_draft(account: dict[str, Any], args: argparse.Namespace) -> dic
         bcc=args.bcc,
         subject=args.subject,
         body=read_body_arg(args),
+        attachments=getattr(args, "attach", None),
     )
 
     thread_id = args.thread_id
@@ -786,6 +795,7 @@ def gmail_send(account: dict[str, Any], args: argparse.Namespace) -> dict[str, A
         bcc=args.bcc,
         subject=args.subject,
         body=read_body_arg(args),
+        attachments=getattr(args, "attach", None),
     )
 
     thread_id = getattr(args, "thread_id", None)
@@ -1312,6 +1322,7 @@ def imap_create_draft(account: dict[str, Any], args: argparse.Namespace) -> dict
         bcc=args.bcc,
         subject=args.subject,
         body=read_body_arg(args),
+        attachments=getattr(args, "attach", None),
     )
     mailbox = str(account.get("drafts_mailbox") or "Drafts")
     conn = imap_connect(account, select=False)
@@ -1387,6 +1398,7 @@ def smtp_send(account: dict[str, Any], args: argparse.Namespace) -> dict[str, An
         body=read_body_arg(args),
         reply_to_message_id=reply_to_mid,
         references=references,
+        attachments=getattr(args, "attach", None),
     )
     host = str(account.get("smtp_host") or "smtp.mail.me.com")
     port = int(account.get("smtp_port") or 587)
@@ -1707,6 +1719,7 @@ def build_parser() -> argparse.ArgumentParser:
     create_draft.add_argument("--reply-message-id", help="Gmail message id to draft a threaded reply.")
     create_draft.add_argument("--thread-id", help="Existing Gmail thread id.")
     create_draft.add_argument("--from", dest="from_addr", help="From address or verified send-as alias.")
+    create_draft.add_argument("--attach", action="append", help="File to attach; repeat for several.")
     create_draft.set_defaults(func=cmd_create_draft)
 
     send = sub.add_parser("send", help="Send an email through Gmail API or iCloud SMTP.")
@@ -1721,6 +1734,7 @@ def build_parser() -> argparse.ArgumentParser:
     send.add_argument("--reply-message-id", help="Gmail message id or IMAP UID to reply to (sets In-Reply-To/References headers and thread).")
     send.add_argument("--thread-id", help="Existing Gmail thread id.")
     send.add_argument("--from", dest="from_addr", help="From address or verified send-as alias.")
+    send.add_argument("--attach", action="append", help="File to attach; repeat for several.")
     send.set_defaults(func=cmd_send)
 
     clean = sub.add_parser(
