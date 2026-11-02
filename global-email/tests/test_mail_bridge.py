@@ -213,3 +213,15 @@ class AttachmentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlainMessageHtmlTests(unittest.TestCase):
+    def test_draft_has_html_alternative_so_gmail_does_not_hard_wrap(self):
+        body = "Hi Victoria,\n\nA paragraph well over seventy characters long, with & and <angle> brackets.\nSecond line.\n\nSpencer\n"
+        m = mb.build_plain_message(from_addr=None, to="a@b.c", cc=None, bcc=None, subject="t", body=body)
+        self.assertEqual(m.get_content_type(), "multipart/alternative")
+        self.assertEqual(m.get_body(("plain",)).get_content().replace("\r\n", "\n"), body)
+        html = m.get_body(("html",)).get_content()
+        self.assertIn("<p>Hi Victoria,</p>", html)
+        self.assertIn("&amp; and &lt;angle&gt; brackets.<br>Second line.", html)
+        self.assertEqual(html.count("<p>"), 3)

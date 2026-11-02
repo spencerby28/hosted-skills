@@ -702,7 +702,16 @@ def build_plain_message(
         message["References"] = f"{references} {reply_to_message_id}".strip() if references else reply_to_message_id
     message["Date"] = email.utils.formatdate(localtime=True)
     message.set_content(body)
+    # An HTML alternative keeps Gmail from opening drafts in plain-text compose mode,
+    # which hard-wraps the body at ~70 characters when the draft is sent.
+    message.add_alternative(plain_to_html(body), subtype="html")
     return message
+
+
+def plain_to_html(body: str) -> str:
+    paragraphs = re.split(r"\n\s*\n", body.replace("\r\n", "\n").strip())
+    parts = ["<p>" + html.escape(p).replace("\n", "<br>") + "</p>" for p in paragraphs if p.strip()]
+    return '<div dir="ltr">' + "".join(parts) + "</div>"
 
 
 def gmail_create_draft(account: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
