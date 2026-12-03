@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.1 (2026-12-03)
+
+- ZIP launcher finds mail_bridge.py when it is reached through a symlink
+- Release notes are joined with semicolons in the update notice
+
 ## 0.7.0 (2026-12-03)
 
 - Daily update check: when a newer version is out, every result says so and points to the update steps

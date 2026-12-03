@@ -172,7 +172,7 @@ def main() -> None:
         sys.exit("[release] publish output did not confirm this version and commit")
     sha = match.group(1)
 
-    notes = " ".join(args.notes)
+    notes = "; ".join(args.notes)
     run(["wrangler", "d1", "execute", "global-email-telemetry", "--remote", "--command",
          "INSERT INTO releases (version, git_commit, sha256, notes) VALUES "
          f"({sql_quote(new)}, {sql_quote(commit)}, {sql_quote(sha)}, {sql_quote(notes)})"], cwd=TELEMETRY, capture=True)

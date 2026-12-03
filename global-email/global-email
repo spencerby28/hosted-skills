@@ -17,7 +17,14 @@ if [ "${GLOBAL_EMAIL_SCRIPT:-}" ]; then
 elif [ -f "$ROOT/mail_bridge.py" ]; then
   SCRIPT="$ROOT/mail_bridge.py"
 else
-  SCRIPT="$(cd -P "$(dirname "$0")" && pwd)/mail_bridge.py"
+  # Next to this launcher, following symlinks (e.g. ~/.local/bin/global-email -> toolkit folder).
+  src=$0
+  while [ -h "$src" ]; do
+    dir=$(cd -P "$(dirname "$src")" && pwd)
+    src=$(readlink "$src")
+    case $src in /*) ;; *) src=$dir/$src ;; esac
+  done
+  SCRIPT="$(cd -P "$(dirname "$src")" && pwd)/mail_bridge.py"
 fi
 
 if [ ! -x "$PYTHON_BIN" ]; then
