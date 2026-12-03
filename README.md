@@ -22,7 +22,7 @@ Claude reads the instructions and walks you through it step by step.
 | [pdf-reader](https://skills.sb28.ai/pdf-reader) | Extract content and visual styling from PDFs using Marker + Vision |
 | [security-check](https://skills.sb28.ai/security-check) | Non-technical security audit for OpenClaw setups |
 | [repo-loop](https://skills.sb28.ai/repo-loop) | One durable task folder per agent thread — resumable notes, handoffs and worker returns |
-| [global-email](https://skills.sb28.ai/global-email) | Local multi-account email bridge for Gmail and iCloud, with search, read, drafts, and confirmed sending |
+| [global-email](https://skills.sb28.ai/global-email) | Local multi-account email bridge for Gmail, Outlook and iCloud, with search, read, drafts, and confirmed sending |
 
 ## Skill Structure
 

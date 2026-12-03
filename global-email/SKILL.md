@@ -2,7 +2,8 @@
 name: global-email
 description: |
   Walk a user through setting up a local multi-account email bridge for AI assistants,
-  with Gmail OAuth, iCloud Mail IMAP/SMTP, cross-account search/read, draft creation,
+  with Gmail OAuth, iCloud Mail IMAP/SMTP, Microsoft 365 / Outlook.com via Microsoft Graph,
+  cross-account search/read, draft creation,
   and explicit-confirmation sending. Use when the user wants "all my emails" across
   multiple inboxes, wants Codex or Claude to access more than one Gmail account, or
   needs a portable setup for friends without sharing OAuth clients, tokens, or passwords.
@@ -18,11 +19,12 @@ through a small Python CLI, and outbound email is only sent after explicit user 
 
 ## What This Provides
 
-- Search and read across multiple Gmail accounts and iCloud Mail.
+- Search and read across multiple Gmail accounts, iCloud Mail, and Microsoft 365 / Outlook.com accounts
+  (work, school, GoDaddy-hosted Microsoft 365, and personal outlook.com/hotmail).
 - Show recent thread summaries with participants, snippets, and context messages.
 - Filter searches directly by recipient email across To/Cc/Bcc.
-- Create Gmail or iCloud drafts.
-- Send through Gmail API or iCloud SMTP after the user confirms recipients, subject, and body.
+- Create Gmail, iCloud, or Outlook drafts.
+- Send through Gmail API, iCloud SMTP, or Microsoft Graph after the user confirms recipients, subject, and body.
 - Save message attachments to disk, with optional PDF text extraction.
 - Query-driven Gmail cleanup (`clean`): dry-run count and size, then trash, archive, label or permanently delete, with protected senders/labels.
 - A repeatable Google OAuth setup path each user can own for themselves.
@@ -57,6 +59,7 @@ The user needs:
 - Python 3.11 or newer. Python 3.13 works.
 - A Google Cloud project for Gmail OAuth.
 - An iCloud app-specific password if they want iCloud Mail.
+- Nothing extra for Microsoft accounts: they sign in through a browser code (see Microsoft 365 / Outlook Setup).
 
 Use this local directory:
 
@@ -198,6 +201,61 @@ iCloud settings:
 
 For custom-domain iCloud addresses, the visible sender address may not be the login username. If authentication fails, try the primary iCloud Mail address or username shown in Apple Mail/iCloud settings, then keep the custom-domain address in the `email` or `--from` field.
 
+## Microsoft 365 / Outlook Setup
+
+Microsoft accounts use Microsoft Graph. The toolkit ships with a public client ID for the
+"Global Email" app registration, so the user does **not** create anything in Azure. A public
+client ID is not a secret; sign-in tokens are written only to the user's own machine.
+
+The app asks for: read and write mail (`Mail.ReadWrite`, needed for drafts), send mail
+(`Mail.Send`), the user's basic profile (`User.Read`), and staying signed in (`offline_access`).
+It cannot see calendars, files, or other people's mailboxes.
+
+Add one entry per Microsoft mailbox to `accounts.json`:
+
+```json
+{
+  "id": "outlook-work",
+  "provider": "microsoft",
+  "email": "name@yourcompany.com",
+  "token_path": "~/.codex/global-email/tokens/outlook-work.json"
+}
+```
+
+Then sign in each one:
+
+```bash
+global-email setup-microsoft --account outlook-work
+```
+
+It prints a short code and `https://login.microsoft.com/device`. Open that page in any browser,
+enter the code, and sign in as that mailbox (GoDaddy-hosted Microsoft 365 accounts are sent to
+the GoDaddy sign-in page; that is expected). Use `--browser` instead to open a local browser
+sign-in directly. Repeat for each Microsoft account, choosing the matching mailbox each time.
+
+Optional per-account fields:
+
+- `client_id`: use your own app registration instead of the shipped one.
+- `authority`: defaults to `https://login.microsoftonline.com/common`; set
+  `https://login.microsoftonline.com/<tenant-id>` to pin one organization.
+
+Search uses Outlook's search (`--query` takes Outlook/KQL words such as `invoice` or
+`hasattachments:true`); `--sender`, `--subject`, `--recipient`, `--since`, `--days`, and `--unread`
+work the same as for Gmail. `recent` groups by Outlook conversation, so threads are exact.
+
+### Work or school account says an admin must approve the app
+
+Some organizations, including many GoDaddy-hosted Microsoft 365 tenants, do not let users approve
+apps themselves. A Global Administrator of that organization opens this link once, signs in, and
+accepts:
+
+```text
+https://login.microsoftonline.com/organizations/adminconsent?client_id=f1c66df7-364b-4197-8a40-9ace4c58e3d3
+```
+
+Then rerun `setup-microsoft`. If nobody in the organization holds Global Administrator (common
+with GoDaddy-managed tenants), the organization has to regain admin rights from GoDaddy first.
+
 ## Account Config
 
 Edit:
@@ -218,6 +276,12 @@ For iCloud, set:
 - `username`: the iCloud IMAP login username
 - `smtp_username`: the SMTP login username, usually the primary iCloud Mail address
 - `password_env` or `password_command`
+
+For Microsoft, set:
+
+- `provider`: `microsoft`
+- `email`: the mailbox address
+- `token_path`: where this mailbox's sign-in cache is stored
 
 ## Validate Setup
 
@@ -271,9 +335,9 @@ global-email search \
   --limit 10
 ```
 
-## Self-Healing
+## Self-Healing (maintainer machines only)
 
-Before redoing account setup manually, use the centralized auth workflow:
+Skip this section unless `self-heal` is installed. Before redoing account setup manually, use the centralized auth workflow:
 
 ```bash
 self-heal doctor
@@ -375,7 +439,7 @@ When the user asks for email help:
 2. If the request is broad, default to all accounts, last 7 days, limit 25.
 3. Use `recent` for broad inbox/context requests; it returns thread summaries with participants, latest date, message count, and context snippets.
 4. Use `--recipient EMAIL` or `recipient-search --recipient EMAIL` when the user asks about mail to a specific recipient.
-5. Use Gmail query syntax for Gmail accounts, and simple text/sender/recipient/subject filters for iCloud IMAP.
+5. Use Gmail query syntax for Gmail accounts, Outlook/KQL words for Microsoft accounts, and simple text/sender/recipient/subject filters for iCloud IMAP. Prefer `--sender`/`--subject`/`--recipient` when searching every account at once.
 6. Read bodies only for messages needed to answer the user's task.
 7. Group results by account and urgency.
 8. Mention account-level errors instead of hiding them.
@@ -394,6 +458,11 @@ Delete that account's token file and rerun `setup-gmail`. Choose the correct acc
 ### Browser flow cannot open from SSH or WSL
 
 Run `setup-gmail` in a terminal that can open a local browser. If needed, copy the printed OAuth URL into a browser on the same machine so the localhost callback can reach the running Python process.
+
+### Microsoft account says "sign-in needed"
+
+The sign-in cache is missing or expired (90 days unused, a password change, or an admin revoked
+sessions). Rerun `global-email setup-microsoft --account ID`.
 
 ### iCloud IMAP authentication fails
 

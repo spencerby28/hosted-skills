@@ -1428,6 +1428,334 @@ def smtp_send(account: dict[str, Any], args: argparse.Namespace) -> dict[str, An
     }
 
 
+# --- Microsoft 365 / Outlook.com via Microsoft Graph -------------------------------------
+# Public-client app registration ("Global Email", multitenant + personal accounts, no secret).
+# A public client ID is not a credential; tokens stay in each account's local token cache.
+GRAPH_DEFAULT_CLIENT_ID = os.environ.get("GLOBAL_EMAIL_MS_CLIENT_ID", "f1c66df7-364b-4197-8a40-9ace4c58e3d3")
+GRAPH_DEFAULT_AUTHORITY = "https://login.microsoftonline.com/common"
+GRAPH_BASE = "https://graph.microsoft.com/v1.0"
+GRAPH_SCOPES = ["Mail.ReadWrite", "Mail.Send", "User.Read"]  # MSAL adds offline_access/openid/profile.
+GRAPH_READ_RETRIES = 4
+GRAPH_LIST_FIELDS = (
+    "id,conversationId,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,"
+    "bccRecipients,subject,bodyPreview,isRead,isDraft,internetMessageId"
+)
+
+
+def require_msal():
+    try:
+        import msal  # type: ignore
+    except ImportError as exc:
+        raise BridgeError("Microsoft accounts need the msal package: uv pip install msal") from exc
+    return msal
+
+
+def graph_token_path(account: dict[str, Any]) -> Path:
+    value = account.get("token_path") or f"~/.codex/global-email/tokens/{account_id(account)}-microsoft.json"
+    return Path(str(value)).expanduser()
+
+
+def graph_app(account: dict[str, Any]):
+    msal = require_msal()
+    cache = msal.SerializableTokenCache()
+    token_path = graph_token_path(account)
+    if token_path.exists():
+        cache.deserialize(token_path.read_text())
+    app = msal.PublicClientApplication(
+        str(account.get("client_id") or GRAPH_DEFAULT_CLIENT_ID),
+        authority=str(account.get("authority") or GRAPH_DEFAULT_AUTHORITY),
+        token_cache=cache,
+    )
+    return app, cache, token_path
+
+
+def graph_save_cache(cache: Any, token_path: Path) -> None:
+    if not cache.has_state_changed:
+        return
+    token_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(cache.serialize())
+
+
+def graph_access_token(account: dict[str, Any]) -> str:
+    app, cache, token_path = graph_app(account)
+    wanted = str(account.get("email") or "").lower()
+    cached = app.get_accounts()
+    chosen = [a for a in cached if str(a.get("username", "")).lower() == wanted] or cached[:1]
+    result = app.acquire_token_silent(GRAPH_SCOPES, account=chosen[0]) if chosen else None
+    graph_save_cache(cache, token_path)
+    if not result or "access_token" not in result:
+        detail = (result or {}).get("error_description") or "no cached sign-in"
+        raise BridgeError(
+            f"{account_id(account)} Microsoft sign-in needed ({' '.join(str(detail).split())[:200]}). "
+            f"Run: global-email setup-microsoft --account {account_id(account)}"
+        )
+    return str(result["access_token"])
+
+
+def _graph_http(method: str, url: str, headers: dict[str, str], data: bytes | None) -> tuple[int, dict[str, str], bytes]:
+    import urllib.error
+    import urllib.request
+
+    request = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.status, dict(response.headers), response.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, dict(exc.headers or {}), exc.read()
+
+
+# Tests replace this with a fake: (method, url, headers, data) -> (status, headers, body bytes).
+GRAPH_TRANSPORT = _graph_http
+
+
+def graph_request(
+    account: dict[str, Any],
+    method: str,
+    path_or_url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    json_body: Any = None,
+    data: bytes | None = None,
+    content_type: str | None = None,
+    raw: bool = False,
+    extra_headers: dict[str, str] | None = None,
+) -> Any:
+    import time
+    import urllib.parse
+
+    url = path_or_url if path_or_url.startswith("https://") else GRAPH_BASE + path_or_url
+    if params:
+        url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
+    headers = {
+        "Authorization": f"Bearer {graph_access_token(account)}",
+        "Prefer": 'IdType="ImmutableId"',
+        "Accept": "application/json",
+    }
+    headers.update(extra_headers or {})
+    if json_body is not None:
+        data = json.dumps(json_body).encode()
+        content_type = "application/json"
+    if content_type:
+        headers["Content-Type"] = content_type
+    attempts = GRAPH_READ_RETRIES if method == "GET" else 1  # never retry writes or sends
+    for attempt in range(attempts):
+        status, resp_headers, body = GRAPH_TRANSPORT(method, url, headers, data)
+        if status in (429, 503, 504) and attempt + 1 < attempts:
+            wait = resp_headers.get("Retry-After") or resp_headers.get("retry-after") or str(2**attempt)
+            time.sleep(min(float(wait) if str(wait).isdigit() else 2**attempt, 30))
+            continue
+        break
+    if status >= 400:
+        try:
+            error = json.loads(body or b"{}").get("error", {})
+            detail = f"{error.get('code', status)}: {error.get('message', '')}"
+        except Exception:
+            detail = str(status)
+        raise BridgeError(f"{account_id(account)} Microsoft Graph {method} failed ({' '.join(detail.split())[:300]})")
+    if raw:
+        return body
+    return json.loads(body) if body else {}
+
+
+def graph_quote_id(message_id: str) -> str:
+    import urllib.parse
+
+    return urllib.parse.quote(message_id, safe="")
+
+
+def graph_kql_value(value: str) -> str:
+    # Inside the outer $search quotes, phrase quotes are escaped with a backslash.
+    cleaned = " ".join(value.replace("\\", " ").replace('"', " ").split())
+    return '\\"' + cleaned + '\\"' if re.search(r"[\s:()]", cleaned) else cleaned
+
+
+def graph_query_params(args: argparse.Namespace, limit: int) -> dict[str, Any]:
+    """KQL $search when any text filter is present (Graph forbids $orderby with it), else $filter."""
+    since = parse_since(args)
+    terms: list[str] = []
+    if args.query:
+        terms.append(args.query)
+    if args.sender:
+        terms.append(f"from:{graph_kql_value(args.sender)}")
+    if args.subject:
+        terms.append(f"subject:{graph_kql_value(args.subject)}")
+    recipients = [f"recipients:{graph_kql_value(r)}" for r in arg_values(getattr(args, "recipient", None))]
+    if recipients:
+        terms.append("(" + " OR ".join(recipients) + ")")
+    params: dict[str, Any] = {"$select": GRAPH_LIST_FIELDS, "$top": max(1, min(limit, 100))}
+    if terms:
+        if since:
+            terms.append(f"received>={since.isoformat()}")
+        params["$search"] = '"' + " AND ".join(terms) + '"'
+        return params
+    filters: list[str] = []
+    if since:
+        filters.append(f"receivedDateTime ge {since.isoformat()}T00:00:00Z")
+    if args.unread:
+        filters.append("isRead eq false")
+    if filters:
+        params["$filter"] = " and ".join(filters)
+    params["$orderby"] = "receivedDateTime desc"
+    return params
+
+
+def graph_address(entry: dict[str, Any] | None) -> str:
+    detail = (entry or {}).get("emailAddress") or {}
+    name, address = detail.get("name") or "", detail.get("address") or ""
+    if name and address and name != address:
+        return email.utils.formataddr((name, address))
+    return address or name
+
+
+def graph_addresses(entries: list[dict[str, Any]] | None) -> str:
+    return ", ".join(a for a in (graph_address(e) for e in entries or []) if a)
+
+
+def graph_metadata_message(account: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
+    when = item.get("receivedDateTime") or item.get("sentDateTime") or ""
+    return {
+        "account": account_id(account),
+        "account_email": account.get("email"),
+        "provider": "microsoft",
+        "message_id": item.get("id"),
+        "thread_id": item.get("conversationId"),
+        "date": when,
+        "date_iso": when.replace("Z", "+00:00") if when else None,
+        "from": graph_address(item.get("from")),
+        "to": graph_addresses(item.get("toRecipients")),
+        "cc": graph_addresses(item.get("ccRecipients")),
+        "bcc": graph_addresses(item.get("bccRecipients")),
+        "subject": item.get("subject") or "",
+        "snippet": snippet(item.get("bodyPreview") or ""),
+        "labels": [label for label, on in (("UNREAD", not item.get("isRead", True)), ("DRAFT", item.get("isDraft"))) if on],
+    }
+
+
+def graph_list(account: dict[str, Any], args: argparse.Namespace, limit: int) -> list[dict[str, Any]]:
+    params = graph_query_params(args, limit)
+    page = graph_request(account, "GET", "/me/messages", params=params)
+    unread_only = bool(args.unread and "$search" in params)  # KQL has no reliable unread term
+    items: list[dict[str, Any]] = []
+    while True:
+        items.extend(i for i in page.get("value") or [] if not (unread_only and i.get("isRead", True)))
+        next_link = page.get("@odata.nextLink")
+        if len(items) >= limit or not next_link:
+            break
+        page = graph_request(account, "GET", next_link)
+    return [graph_metadata_message(account, item) for item in items[:limit]]
+
+
+def graph_search(account: dict[str, Any], args: argparse.Namespace) -> list[dict[str, Any]]:
+    return graph_list(account, args, args.limit)
+
+
+def graph_recent_threads(account: dict[str, Any], args: argparse.Namespace) -> list[dict[str, Any]]:
+    messages = graph_list(account, args, max(args.scan_limit, args.limit * args.messages_per_thread))
+    messages.sort(key=message_sort_key, reverse=True)
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for message in messages:
+        groups.setdefault(str(message.get("thread_id") or message.get("message_id")), []).append(message)
+    return [
+        thread_summary(
+            account=account,
+            provider="microsoft",
+            thread_id=key,
+            messages=group,
+            messages_per_thread=args.messages_per_thread,
+        )
+        for key, group in list(groups.items())[: args.limit]
+    ]
+
+
+def graph_read(
+    account: dict[str, Any], message_id: str, save_dir: str | None = None, pdf_text: bool = False
+) -> dict[str, Any]:
+    path = f"/me/messages/{graph_quote_id(message_id)}"
+    meta = graph_request(account, "GET", path, params={"$select": GRAPH_LIST_FIELDS})
+    raw = graph_request(account, "GET", path + "/$value", raw=True, extra_headers={"Accept": "*/*"})
+    msg = email.message_from_bytes(raw)
+    body = body_from_email_message(msg)
+    result = graph_metadata_message(account, meta)
+    result.update(
+        {
+            "message_id_header": meta.get("internetMessageId") or normalize_header(msg.get("Message-ID")),
+            "snippet": snippet(body) or result["snippet"],
+            "body": body,
+            "attachments": save_attachments(email_message_attachments(msg), save_dir, pdf_text),
+        }
+    )
+    return result
+
+
+def graph_reply_headers(account: dict[str, Any], reply_message_id: str | None) -> tuple[str | None, str | None]:
+    if not reply_message_id:
+        return None, None
+    item = graph_request(
+        account,
+        "GET",
+        f"/me/messages/{graph_quote_id(reply_message_id)}",
+        params={"$select": "internetMessageId,internetMessageHeaders"},
+    )
+    references = next(
+        (h.get("value") for h in item.get("internetMessageHeaders") or [] if str(h.get("name", "")).lower() == "references"),
+        None,
+    )
+    return item.get("internetMessageId"), references
+
+
+def graph_mime(account: dict[str, Any], args: argparse.Namespace, verb: str) -> bytes:
+    if not args.body and not args.body_file:
+        raise BridgeError(f"{verb} requires --body or --body-file.")
+    reply_to_mid, references = graph_reply_headers(account, getattr(args, "reply_message_id", None))
+    message = build_plain_message(
+        from_addr=args.from_addr or account.get("email"),
+        to=args.to,
+        cc=args.cc,
+        bcc=args.bcc,
+        subject=args.subject,
+        body=read_body_arg(args),
+        reply_to_message_id=reply_to_mid,
+        references=references,
+        attachments=getattr(args, "attach", None),
+    )
+    # Graph accepts a whole MIME message as base64 text/plain for both drafts and sendMail.
+    return base64.b64encode(message.as_bytes())
+
+
+def graph_create_draft(account: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
+    created = graph_request(account, "POST", "/me/messages", data=graph_mime(account, args, "create-draft"), content_type="text/plain")
+    return {
+        "account": account_id(account),
+        "account_email": account.get("email"),
+        "provider": "microsoft",
+        "draft_id": created.get("id"),
+        "thread_id": created.get("conversationId"),
+        "web_link": created.get("webLink"),
+        "to": args.to,
+        "cc": args.cc,
+        "bcc": args.bcc,
+        "subject": args.subject,
+    }
+
+
+def graph_send(account: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
+    if not args.to:
+        raise BridgeError("send requires --to.")
+    graph_request(account, "POST", "/me/sendMail", data=graph_mime(account, args, "send"), content_type="text/plain")
+    return {
+        "account": account_id(account),
+        "account_email": account.get("email"),
+        "provider": "microsoft",
+        "from": args.from_addr or account.get("email"),
+        "to": args.to,
+        "cc": args.cc,
+        "bcc": args.bcc,
+        "subject": args.subject,
+    }
+
+
 def provider_status(account: dict[str, Any]) -> dict[str, Any]:
     provider = str(account.get("provider") or "").lower()
     status: dict[str, Any] = {
@@ -1454,6 +1782,16 @@ def provider_status(account: dict[str, Any]) -> dict[str, Any]:
                 "has_password_env": bool(account.get("password_env")),
                 "has_password_command": bool(account.get("password_command")),
                 "ready": bool(account.get("password_env") or account.get("password_command")),
+            }
+        )
+    elif provider == "microsoft":
+        token_path = graph_token_path(account)
+        status.update(
+            {
+                "token_path": str(token_path),
+                "token_exists": token_path.exists(),
+                "client_id": str(account.get("client_id") or GRAPH_DEFAULT_CLIENT_ID),
+                "ready": token_path.exists(),
             }
         )
     else:
@@ -1500,6 +1838,12 @@ def cmd_config_template(_: argparse.Namespace) -> None:
                     "smtp_username": "name@icloud.com",
                     "password_command": "security find-generic-password -a name@icloud.com -s global-email-icloud -w",
                 },
+                {
+                    "id": "outlook-work",
+                    "provider": "microsoft",
+                    "email": "name@yourcompany.com",
+                    "token_path": "~/.codex/global-email/tokens/outlook-work.json",
+                },
             ]
         }
     )
@@ -1528,6 +1872,8 @@ def cmd_search(args: argparse.Namespace) -> None:
                 results.extend(gmail_search(account, args))
             elif provider == "imap":
                 results.extend(imap_search(account, args))
+            elif provider == "microsoft":
+                results.extend(graph_search(account, args))
             else:
                 raise BridgeError(f"Unsupported provider: {provider}")
         except Exception as exc:
@@ -1548,6 +1894,8 @@ def cmd_recent(args: argparse.Namespace) -> None:
                 threads.extend(gmail_recent_threads(account, args))
             elif provider == "imap":
                 threads.extend(imap_recent_threads(account, args))
+            elif provider == "microsoft":
+                threads.extend(graph_recent_threads(account, args))
             else:
                 raise BridgeError(f"Unsupported provider: {provider}")
         except Exception as exc:
@@ -1569,6 +1917,8 @@ def cmd_read(args: argparse.Namespace) -> None:
         result = gmail_read(account, args.message_id, args.save_attachments, args.pdf_text)
     elif provider == "imap":
         result = imap_read(account, args.message_id, args.save_attachments, args.pdf_text)
+    elif provider == "microsoft":
+        result = graph_read(account, args.message_id, args.save_attachments, args.pdf_text)
     else:
         raise BridgeError(f"Unsupported provider: {provider}")
     json_print({"ok": True, "message": result})
@@ -1585,6 +1935,8 @@ def cmd_create_draft(args: argparse.Namespace) -> None:
         result = gmail_create_draft(account, args)
     elif provider == "imap":
         result = imap_create_draft(account, args)
+    elif provider == "microsoft":
+        result = graph_create_draft(account, args)
     else:
         raise BridgeError(f"Unsupported provider: {provider}")
     json_print({"ok": True, "draft": result})
@@ -1601,6 +1953,8 @@ def cmd_send(args: argparse.Namespace) -> None:
         result = gmail_send(account, args)
     elif provider == "imap":
         result = smtp_send(account, args)
+    elif provider == "microsoft":
+        result = graph_send(account, args)
     else:
         raise BridgeError(f"Unsupported provider: {provider}")
     json_print({"ok": True, "sent": result})
@@ -1637,6 +1991,39 @@ def cmd_setup_gmail(args: argparse.Namespace) -> None:
     # The token is only replaced after consent succeeds.
     token_path.write_text(creds.to_json())
     json_print({"ok": True, "token_path": str(token_path), "scopes": scopes})
+
+
+def cmd_setup_microsoft(args: argparse.Namespace) -> None:
+    config = load_config(Path(args.config).expanduser())
+    selected = select_accounts(config, [args.account])
+    if len(selected) != 1 or str(selected[0].get("provider") or "").lower() != "microsoft":
+        raise BridgeError("--account must name exactly one Microsoft account.")
+    account = selected[0]
+    app, cache, token_path = graph_app(account)
+    login_hint = account.get("email")
+    if args.browser:
+        result = app.acquire_token_interactive(GRAPH_SCOPES, login_hint=login_hint, prompt="select_account")
+    else:
+        flow = app.initiate_device_flow(scopes=GRAPH_SCOPES)
+        if "user_code" not in flow:
+            raise BridgeError(f"Could not start Microsoft sign-in: {flow.get('error_description') or flow}")
+        print(flow["message"], file=sys.stderr, flush=True)
+        result = app.acquire_token_by_device_flow(flow)
+    if "access_token" not in result:
+        detail = " ".join(str(result.get("error_description") or result.get("error") or result).split())
+        hint = ""
+        if "AADSTS65001" in detail or "AADSTS90094" in detail or "admin" in detail.lower():
+            hint = (
+                " This organization requires an admin to approve the app. An admin can approve it at "
+                f"https://login.microsoftonline.com/organizations/adminconsent?client_id={account.get('client_id') or GRAPH_DEFAULT_CLIENT_ID}"
+            )
+        raise BridgeError(f"Microsoft sign-in failed: {detail[:400]}{hint}")
+    signed_in = str((result.get("id_token_claims") or {}).get("preferred_username") or "")
+    graph_save_cache(cache, token_path)
+    warning = None
+    if login_hint and signed_in and signed_in.lower() != str(login_hint).lower():
+        warning = f"Signed in as {signed_in}, but the account is configured as {login_hint}."
+    json_print({"ok": True, "account": account_id(account), "signed_in_as": signed_in, "token_path": str(token_path), "warning": warning})
 
 
 def add_common_config_arg(parser: argparse.ArgumentParser) -> None:
@@ -1694,7 +2081,7 @@ def build_parser() -> argparse.ArgumentParser:
     read = sub.add_parser("read", help="Read one message body.")
     add_common_config_arg(read)
     read.add_argument("--account", required=True, help="Account id or email.")
-    read.add_argument("--message-id", required=True, help="Gmail message id or IMAP UID from search results.")
+    read.add_argument("--message-id", required=True, help="Message id from search results (Gmail id, IMAP UID, or Microsoft id).")
     read.add_argument(
         "--save-attachments",
         metavar="DIR",
@@ -1707,7 +2094,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     read.set_defaults(func=cmd_read)
 
-    create_draft = sub.add_parser("create-draft", help="Create a Gmail or iCloud draft.")
+    create_draft = sub.add_parser("create-draft", help="Create a Gmail, iCloud or Microsoft draft.")
     add_common_config_arg(create_draft)
     create_draft.add_argument("--account", required=True, help="Account id or email.")
     create_draft.add_argument("--to", help="Comma-separated recipients.")
@@ -1716,13 +2103,13 @@ def build_parser() -> argparse.ArgumentParser:
     create_draft.add_argument("--subject", required=True, help="Draft subject.")
     create_draft.add_argument("--body", help="Plain text body.")
     create_draft.add_argument("--body-file", help="Plain text body file, or '-' for stdin.")
-    create_draft.add_argument("--reply-message-id", help="Gmail message id to draft a threaded reply.")
+    create_draft.add_argument("--reply-message-id", help="Gmail or Microsoft message id to draft a threaded reply.")
     create_draft.add_argument("--thread-id", help="Existing Gmail thread id.")
     create_draft.add_argument("--from", dest="from_addr", help="From address or verified send-as alias.")
     create_draft.add_argument("--attach", action="append", help="File to attach; repeat for several.")
     create_draft.set_defaults(func=cmd_create_draft)
 
-    send = sub.add_parser("send", help="Send an email through Gmail API or iCloud SMTP.")
+    send = sub.add_parser("send", help="Send an email through Gmail API, iCloud SMTP or Microsoft Graph.")
     add_common_config_arg(send)
     send.add_argument("--account", required=True, help="Account id or email.")
     send.add_argument("--to", required=True, help="Comma-separated recipients.")
@@ -1793,6 +2180,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print the OAuth URL instead of opening the system browser.",
     )
     setup_gmail.set_defaults(func=cmd_setup_gmail)
+
+    setup_microsoft = sub.add_parser(
+        "setup-microsoft", help="Sign in a Microsoft 365 / Outlook.com account (device code by default)."
+    )
+    add_common_config_arg(setup_microsoft)
+    setup_microsoft.add_argument("--account", required=True, help="Configured Microsoft account id or email.")
+    setup_microsoft.add_argument(
+        "--browser",
+        action="store_true",
+        help="Open a local browser sign-in instead of printing a device code.",
+    )
+    setup_microsoft.set_defaults(func=cmd_setup_microsoft)
 
     return parser
 

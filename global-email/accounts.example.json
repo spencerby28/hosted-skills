@@ -28,6 +28,12 @@
       "smtp_port": 587,
       "smtp_username": "primary-icloud-mail-address@icloud.com",
       "password_env": "ICLOUD_APP_PASSWORD"
+    },
+    {
+      "id": "outlook-work",
+      "provider": "microsoft",
+      "email": "name@yourcompany.com",
+      "token_path": "~/.codex/global-email/tokens/outlook-work.json"
     }
   ]
 }

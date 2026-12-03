@@ -1,7 +1,7 @@
 {
   "name": "global-email",
-  "version": "0.4.0",
-  "description": "Local multi-account mail bridge (Gmail API + iCloud IMAP/SMTP) for AI assistants: search, read, attachments, drafts, send, and Gmail cleanup.",
+  "version": "0.5.0",
+  "description": "Local multi-account mail bridge (Gmail API, iCloud IMAP/SMTP, Microsoft 365/Outlook via Graph) for AI assistants: search, read, attachments, drafts, send, and Gmail cleanup.",
   "license": "UNLICENSED",
   "repository": "github:spencerby28/hosted-skills",
   "bin": {
