@@ -61,21 +61,24 @@ The user needs:
 - An iCloud app-specific password if they want iCloud Mail.
 - Nothing extra for Microsoft accounts: they sign in through a browser code (see Microsoft 365 / Outlook Setup).
 
-Use this local directory:
+Use this local directory (it holds config, tokens and the Python environment). Older installs in
+`~/.codex/global-email` keep working: the tool uses that folder when `~/.global-email` does not exist.
+Set `GLOBAL_EMAIL_HOME` to use any other folder.
+
 
 ```bash
-mkdir -p ~/.codex/global-email/tokens
+mkdir -p ~/.global-email/tokens
 ```
 
 Download and unpack the toolkit:
 
 ```bash
-cd ~/.codex/global-email
+cd ~/.global-email
 curl -L -o global-email-toolkit.zip https://skills.sb28.ai/global-email/global-email-toolkit.zip
 python3 -m zipfile -e global-email-toolkit.zip .
-chmod +x ~/.codex/global-email/global-email
+chmod +x ~/.global-email/global-email
 mkdir -p ~/.local/bin
-ln -sf ~/.codex/global-email/global-email ~/.local/bin/global-email
+ln -sf ~/.global-email/global-email ~/.local/bin/global-email
 ```
 
 If `~/.local/bin` is not on `PATH`, add it to the shell profile or use `~/.local/bin/global-email ...`.
@@ -83,22 +86,22 @@ If `~/.local/bin` is not on `PATH`, add it to the shell profile or use `~/.local
 Create the `uv` virtual environment:
 
 ```bash
-uv venv --python 3.13 ~/.codex/global-email/.venv
-uv pip install --python ~/.codex/global-email/.venv/bin/python -r ~/.codex/global-email/requirements.txt
+uv venv --python 3.13 ~/.global-email/.venv
+uv pip install --python ~/.global-email/.venv/bin/python -r ~/.global-email/requirements.txt
 ```
 
 If Python 3.13 is not available, use the user's installed Python:
 
 ```bash
-uv venv ~/.codex/global-email/.venv
-uv pip install --python ~/.codex/global-email/.venv/bin/python -r ~/.codex/global-email/requirements.txt
+uv venv ~/.global-email/.venv
+uv pip install --python ~/.global-email/.venv/bin/python -r ~/.global-email/requirements.txt
 ```
 
 Create the starting config:
 
 ```bash
-cp ~/.codex/global-email/accounts.example.json ~/.codex/global-email/accounts.json
-chmod 600 ~/.codex/global-email/accounts.json
+cp ~/.global-email/accounts.example.json ~/.global-email/accounts.json
+chmod 600 ~/.global-email/accounts.json
 ```
 
 ## Google OAuth Setup
@@ -120,26 +123,26 @@ Each user should create their own Google OAuth Desktop client.
 13. Download the JSON and save it as:
 
 ```text
-~/.codex/global-email/google-oauth-client.json
+~/.global-email/google-oauth-client.json
 ```
 
 Lock it down:
 
 ```bash
-chmod 600 ~/.codex/global-email/google-oauth-client.json
+chmod 600 ~/.global-email/google-oauth-client.json
 ```
 
 Create one token per Gmail account:
 
 ```bash
 global-email setup-gmail \
-  --client-secret ~/.codex/global-email/google-oauth-client.json \
-  --token-path ~/.codex/global-email/tokens/gmail-primary.json \
+  --client-secret ~/.global-email/google-oauth-client.json \
+  --token-path ~/.global-email/tokens/gmail-primary.json \
   --scope-set compose
 
 global-email setup-gmail \
-  --client-secret ~/.codex/global-email/google-oauth-client.json \
-  --token-path ~/.codex/global-email/tokens/gmail-secondary.json \
+  --client-secret ~/.global-email/google-oauth-client.json \
+  --token-path ~/.global-email/tokens/gmail-secondary.json \
   --scope-set compose
 ```
 
@@ -218,7 +221,7 @@ Add one entry per Microsoft mailbox to `accounts.json`:
   "id": "outlook-work",
   "provider": "microsoft",
   "email": "name@yourcompany.com",
-  "token_path": "~/.codex/global-email/tokens/outlook-work.json"
+  "token_path": "~/.global-email/tokens/outlook-work.json"
 }
 ```
 
@@ -261,7 +264,7 @@ with GoDaddy-managed tenants), the organization has to regain admin rights from 
 Edit:
 
 ```text
-~/.codex/global-email/accounts.json
+~/.global-email/accounts.json
 ```
 
 Use `accounts.example.json` as the shape. For each Gmail account, set:

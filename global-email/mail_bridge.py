@@ -22,9 +22,17 @@ import sys
 from typing import Any, Iterable
 
 
-CONFIG_PATH = Path(
-    os.environ.get("GLOBAL_EMAIL_CONFIG", "~/.codex/global-email/accounts.json")
-).expanduser()
+def default_home() -> Path:
+    """GLOBAL_EMAIL_HOME, else ~/.global-email, else an existing legacy ~/.codex/global-email."""
+    if os.environ.get("GLOBAL_EMAIL_HOME"):
+        return Path(os.environ["GLOBAL_EMAIL_HOME"]).expanduser()
+    home = Path("~/.global-email").expanduser()
+    legacy = Path("~/.codex/global-email").expanduser()
+    return legacy if not home.exists() and legacy.exists() else home
+
+
+GLOBAL_EMAIL_HOME = default_home()
+CONFIG_PATH = Path(os.environ.get("GLOBAL_EMAIL_CONFIG") or GLOBAL_EMAIL_HOME / "accounts.json").expanduser()
 
 GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 GMAIL_MODIFY_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
@@ -1451,7 +1459,7 @@ def require_msal():
 
 
 def graph_token_path(account: dict[str, Any]) -> Path:
-    value = account.get("token_path") or f"~/.codex/global-email/tokens/{account_id(account)}-microsoft.json"
+    value = account.get("token_path") or GLOBAL_EMAIL_HOME / "tokens" / f"{account_id(account)}-microsoft.json"
     return Path(str(value)).expanduser()
 
 
@@ -1813,15 +1821,15 @@ def cmd_config_template(_: argparse.Namespace) -> None:
                     "id": "gmail-primary",
                     "provider": "gmail",
                     "email": "primary@example.com",
-                    "client_secret_path": "~/.codex/global-email/google-oauth-client.json",
-                    "token_path": "~/.codex/global-email/tokens/gmail-primary.json",
+                    "client_secret_path": "~/.global-email/google-oauth-client.json",
+                    "token_path": "~/.global-email/tokens/gmail-primary.json",
                 },
                 {
                     "id": "gmail-secondary",
                     "provider": "gmail",
                     "email": "secondary@example.com",
-                    "client_secret_path": "~/.codex/global-email/google-oauth-client.json",
-                    "token_path": "~/.codex/global-email/tokens/gmail-secondary.json",
+                    "client_secret_path": "~/.global-email/google-oauth-client.json",
+                    "token_path": "~/.global-email/tokens/gmail-secondary.json",
                 },
                 {
                     "id": "icloud",
@@ -1842,7 +1850,7 @@ def cmd_config_template(_: argparse.Namespace) -> None:
                     "id": "outlook-work",
                     "provider": "microsoft",
                     "email": "name@yourcompany.com",
-                    "token_path": "~/.codex/global-email/tokens/outlook-work.json",
+                    "token_path": "~/.global-email/tokens/outlook-work.json",
                 },
             ]
         }

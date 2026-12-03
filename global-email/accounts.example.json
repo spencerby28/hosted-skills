@@ -4,15 +4,15 @@
       "id": "gmail-primary",
       "provider": "gmail",
       "email": "primary@example.com",
-      "client_secret_path": "~/.codex/global-email/google-oauth-client.json",
-      "token_path": "~/.codex/global-email/tokens/gmail-primary.json"
+      "client_secret_path": "~/.global-email/google-oauth-client.json",
+      "token_path": "~/.global-email/tokens/gmail-primary.json"
     },
     {
       "id": "gmail-secondary",
       "provider": "gmail",
       "email": "secondary@example.com",
-      "client_secret_path": "~/.codex/global-email/google-oauth-client.json",
-      "token_path": "~/.codex/global-email/tokens/gmail-secondary.json"
+      "client_secret_path": "~/.global-email/google-oauth-client.json",
+      "token_path": "~/.global-email/tokens/gmail-secondary.json"
     },
     {
       "id": "icloud",
@@ -33,7 +33,7 @@
       "id": "outlook-work",
       "provider": "microsoft",
       "email": "name@yourcompany.com",
-      "token_path": "~/.codex/global-email/tokens/outlook-work.json"
+      "token_path": "~/.global-email/tokens/outlook-work.json"
     }
   ]
 }

@@ -1,7 +1,15 @@
 #!/usr/bin/env sh
 set -eu
 
-ROOT="${GLOBAL_EMAIL_HOME:-$HOME/.codex/global-email}"
+# Data folder: $GLOBAL_EMAIL_HOME, else ~/.global-email, else an existing legacy ~/.codex/global-email.
+if [ -n "${GLOBAL_EMAIL_HOME:-}" ]; then
+  ROOT=$GLOBAL_EMAIL_HOME
+elif [ ! -e "$HOME/.global-email" ] && [ -d "$HOME/.codex/global-email" ]; then
+  ROOT=$HOME/.codex/global-email
+else
+  ROOT=$HOME/.global-email
+fi
+export GLOBAL_EMAIL_HOME="$ROOT"
 PYTHON_BIN="${GLOBAL_EMAIL_PYTHON:-$ROOT/.venv/bin/python}"
 
 if [ "${GLOBAL_EMAIL_SCRIPT:-}" ]; then
@@ -9,7 +17,7 @@ if [ "${GLOBAL_EMAIL_SCRIPT:-}" ]; then
 elif [ -f "$ROOT/mail_bridge.py" ]; then
   SCRIPT="$ROOT/mail_bridge.py"
 else
-  SCRIPT="$HOME/.codex/skills/global-email/scripts/mail_bridge.py"
+  SCRIPT="$(cd -P "$(dirname "$0")" && pwd)/mail_bridge.py"
 fi
 
 if [ ! -x "$PYTHON_BIN" ]; then
