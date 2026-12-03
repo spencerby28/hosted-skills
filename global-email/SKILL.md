@@ -46,7 +46,7 @@ Download the toolkit ZIP or fetch individual files from:
 
 - Never ask the user to paste OAuth tokens, client secrets, app-specific passwords, or raw credential files into chat.
 - Never print token JSON, app-specific passwords, or credential command output.
-- Do not reuse someone else's Google OAuth client for friends. Each user should create their own Google Cloud project and Desktop OAuth client.
+- Never copy a Google OAuth client file out of someone else's install. Use either the shared client the maintainer provides through the download password (see Google OAuth Setup) or the user's own Google Cloud project.
 - Treat email as read-first. Create drafts only when asked. Send mail only after the user explicitly confirms the exact recipients, subject, and body.
 - If a command returns email snippets, summarize only what is needed for the task.
 - `clean` is a dry run unless `--execute` is passed. Show the user the dry-run count, size and top senders, and get explicit approval of the exact query and action before executing. Prefer `trash` (undoable) over `delete` (permanent).
@@ -57,7 +57,7 @@ The user needs:
 
 - `uv` installed.
 - Python 3.11 or newer. Python 3.13 works.
-- A Google Cloud project for Gmail OAuth.
+- For Gmail: the maintainer's shared Google client (needs the download password) or their own Google Cloud project.
 - An iCloud app-specific password if they want iCloud Mail.
 - A Yahoo app password if they want Yahoo Mail.
 - Nothing extra for Microsoft accounts: they sign in through a browser code (see Microsoft 365 / Outlook Setup).
@@ -107,7 +107,33 @@ chmod 600 ~/.global-email/accounts.json
 
 ## Google OAuth Setup
 
-Each user should create their own Google OAuth Desktop client.
+There are two ways to get the Google OAuth client file Gmail sign-in needs.
+
+### Option A: shared client (people the maintainer gave a download password)
+
+The maintainer runs a Google app for friends, so there is no Google Cloud setup. Ask the user for
+the download password if you do not have it, then:
+
+```bash
+curl -fsSL -H "Authorization: Bearer PASSWORD" \
+  https://global-email.sb28.ai/v1/google-client -o ~/.global-email/google-oauth-client.json
+chmod 600 ~/.global-email/google-oauth-client.json
+```
+
+Then skip to "Create one token per Gmail account" below. During each sign-in Google shows
+**"Google hasn't verified this app"**. That is expected for this small private app (it is listed
+as **Google Workspace MCP**): click **Advanced**, then **Go to Google Workspace MCP (unsafe)**, then
+**Continue** to allow the requested access. The app is in production,
+so sign-ins do not expire after 7 days. Personal gmail.com accounts work; a Google Workspace
+(business) account works only if its admin allows unverified apps.
+
+Your sign-in tokens are created and kept only on this computer; the maintainer never sees mail.
+Do not share the client file. To disconnect an account, delete its token file or remove the app at
+https://myaccount.google.com/permissions (that removes every sign-in this app has for the account).
+
+### Option B: your own Google Cloud project
+
+Each user can create their own Google OAuth Desktop client instead.
 
 1. Open [Google Cloud Console](https://console.cloud.google.com/).
 2. Create or select a project.
