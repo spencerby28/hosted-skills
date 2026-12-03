@@ -28,7 +28,7 @@ class TelemetryTests(unittest.TestCase):
         self.patches = [
             mock.patch.object(mb, "GLOBAL_EMAIL_HOME", self.home),
             mock.patch.object(mb, "send_in_background", lambda path, payload: self.sent.append((path, payload))),
-            mock.patch.dict(os.environ, {"CLAUDECODE": "1"}, clear=False),
+            mock.patch.dict(os.environ, {"CLAUDECODE": "1", "GLOBAL_EMAIL_UPDATE_CHECK": "0"}, clear=False),
         ]
         for p in self.patches:
             p.start()

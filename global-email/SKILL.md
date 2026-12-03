@@ -524,6 +524,12 @@ global-email accounts
 ```
 
 `setup-venv` installs any new Python requirements. If `accounts` fails, move `package.old` back.
+`~/.global-email/package/CHANGELOG.md` lists what changed in each version; tell the user in plain words.
+
+Installs check for a newer release once a day, when a command starts. While an update is waiting,
+every command's JSON result includes `update_available` (installed version, latest version, notes) and
+prints a one-line notice. When you see it, tell the user and offer to update. Turn the check off with
+`GLOBAL_EMAIL_UPDATE_CHECK=0` or `"update_check": false` at the top of `accounts.json`.
 Installs from the public toolkit ZIP update by downloading the ZIP again into the same folder.
 
 ## Feedback And Usage Records

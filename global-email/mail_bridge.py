@@ -22,7 +22,7 @@ import sys
 from typing import Any, Iterable
 import uuid
 
-__version__ = "0.6.1"
+__version__ = "0.7.0"
 
 
 def default_home() -> Path:
@@ -69,7 +69,13 @@ class BridgeError(Exception):
     """Expected bridge failure that should be shown without a traceback."""
 
 
+# Set at startup by check_for_update() when a newer release exists; added to every JSON result.
+UPDATE_NOTICE: dict[str, Any] | None = None
+
+
 def json_print(data: Any) -> None:
+    if UPDATE_NOTICE and isinstance(data, dict) and "update_available" not in data:
+        data = {**data, "update_available": UPDATE_NOTICE}
     print(json.dumps(data, indent=2, sort_keys=True, default=str))
 
 
@@ -2331,6 +2337,83 @@ def cmd_feedback(args: argparse.Namespace) -> None:
     json_print({"ok": True, "feedback_id": body.get("id"), "sent": payload})
 
 
+# --- Update check ---------------------------------------------------------------------
+# At command start, at most once a day, ask the telemetry Worker for the newest release.
+# While this install is behind, every result carries "update_available". Off with
+# GLOBAL_EMAIL_UPDATE_CHECK=0 or "update_check": false at the top of accounts.json.
+UPDATE_CHECK_INTERVAL = dt.timedelta(hours=24)
+
+
+def version_tuple(value: str) -> tuple[int, ...]:
+    try:
+        return tuple(int(part) for part in str(value).split("."))
+    except ValueError:
+        return (0,)
+
+
+def fetch_latest_release(timeout: float = 1.5) -> dict[str, Any] | None:
+    import urllib.request
+
+    request = urllib.request.Request(
+        TELEMETRY_URL + "/v1/latest", headers={"user-agent": f"global-email/{__version__}"}
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        data = json.loads(response.read() or b"{}")
+    return data if data.get("ok") and data.get("version") else None
+
+
+def update_check_enabled(config_path: Path) -> bool:
+    if os.environ.get("GLOBAL_EMAIL_UPDATE_CHECK", "1").strip().lower() in {"0", "off", "false", "no"}:
+        return False
+    try:
+        return json.loads(config_path.read_text()).get("update_check") is not False
+    except Exception:
+        return True
+
+
+def check_for_update(config_path: Path, now: dt.datetime | None = None) -> dict[str, Any] | None:
+    """Return an update notice if a newer release is known; refresh from the network once a day."""
+    global UPDATE_NOTICE
+    UPDATE_NOTICE = None
+    try:
+        if not update_check_enabled(config_path):
+            return None
+        now = now or dt.datetime.now(dt.timezone.utc)
+        state_path = GLOBAL_EMAIL_HOME / "update-check.json"
+        try:
+            state = json.loads(state_path.read_text())
+            checked_at = dt.datetime.fromisoformat(state["checked_at"])
+        except Exception:
+            state, checked_at = {}, None
+        if checked_at is None or now - checked_at >= UPDATE_CHECK_INTERVAL:
+            try:
+                latest = fetch_latest_release()
+            except Exception:
+                latest = None  # offline or slow: keep the old answer, try again tomorrow
+            state = {"checked_at": now.isoformat(), "latest": latest or state.get("latest")}
+            try:
+                state_path.parent.mkdir(parents=True, exist_ok=True)
+                state_path.write_text(json.dumps(state, indent=2) + "\n")
+            except OSError:
+                pass
+        latest = state.get("latest") or {}
+        if version_tuple(latest.get("version", "0")) > version_tuple(__version__):
+            UPDATE_NOTICE = {
+                "installed": __version__,
+                "latest": latest["version"],
+                "notes": str(latest.get("notes") or "")[:500],
+                "how": "Follow 'Updating An Existing Install' in https://skills.sb28.ai/global-email/SKILL.md",
+            }
+            print(
+                f"global-email: version {latest['version']} is available (installed {__version__}). "
+                "See 'Updating An Existing Install' in https://skills.sb28.ai/global-email/SKILL.md",
+                file=sys.stderr,
+            )
+        return UPDATE_NOTICE
+    except Exception:
+        return None
+
+
 def add_common_config_arg(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", default=str(CONFIG_PATH), help=f"Config JSON path (default: {CONFIG_PATH})")
 
@@ -2527,6 +2610,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     args = parser.parse_args(argv)
     started = time.monotonic()
     RUN_ERROR_KINDS.clear()
+    check_for_update(Path(getattr(args, "config", CONFIG_PATH)).expanduser())
     ok, top_error = False, None
     try:
         args.func(args)

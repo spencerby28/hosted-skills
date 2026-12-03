@@ -1,0 +1,27 @@
+# Changelog
+
+## 0.7.0 (2026-12-03)
+
+- Daily update check: when a newer version is out, every result says so and points to the update steps
+- CHANGELOG.md ships in the package
+- scripts/release.py: one-command release for maintainers
+
+## 0.6.1 (2026-12-03)
+
+- Shared Google client for friends: Gmail without creating your own Google Cloud project.
+
+## 0.6.0 (2026-12-03)
+
+- `global-email feedback` and anonymous usage records (`global-email telemetry` shows what is sent).
+
+## 0.5.2 (2026-12-03)
+
+- Yahoo Mail (and an iCloud preset), `global-email folders`, drafts folder found automatically, in-place updates.
+
+## 0.5.1 (2026-12-03)
+
+- Default folder is `~/.global-email` (older `~/.codex/global-email` installs keep working).
+
+## 0.5.0 (2026-12-03)
+
+- Microsoft 365 / Outlook.com accounts through Microsoft Graph (`setup-microsoft`).
