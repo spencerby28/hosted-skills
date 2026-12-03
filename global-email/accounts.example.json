@@ -30,6 +30,12 @@
       "password_env": "ICLOUD_APP_PASSWORD"
     },
     {
+      "id": "yahoo",
+      "preset": "yahoo",
+      "email": "name@yahoo.com",
+      "password_env": "YAHOO_APP_PASSWORD"
+    },
+    {
       "id": "outlook-work",
       "provider": "microsoft",
       "email": "name@yourcompany.com",

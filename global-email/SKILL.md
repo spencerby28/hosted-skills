@@ -2,7 +2,7 @@
 name: global-email
 description: |
   Walk a user through setting up a local multi-account email bridge for AI assistants,
-  with Gmail OAuth, iCloud Mail IMAP/SMTP, Microsoft 365 / Outlook.com via Microsoft Graph,
+  with Gmail OAuth, iCloud and Yahoo Mail IMAP/SMTP, Microsoft 365 / Outlook.com via Microsoft Graph,
   cross-account search/read, draft creation,
   and explicit-confirmation sending. Use when the user wants "all my emails" across
   multiple inboxes, wants Codex or Claude to access more than one Gmail account, or
@@ -19,12 +19,12 @@ through a small Python CLI, and outbound email is only sent after explicit user 
 
 ## What This Provides
 
-- Search and read across multiple Gmail accounts, iCloud Mail, and Microsoft 365 / Outlook.com accounts
+- Search and read across multiple Gmail accounts, iCloud Mail, Yahoo Mail, and Microsoft 365 / Outlook.com accounts
   (work, school, GoDaddy-hosted Microsoft 365, and personal outlook.com/hotmail).
 - Show recent thread summaries with participants, snippets, and context messages.
 - Filter searches directly by recipient email across To/Cc/Bcc.
-- Create Gmail, iCloud, or Outlook drafts.
-- Send through Gmail API, iCloud SMTP, or Microsoft Graph after the user confirms recipients, subject, and body.
+- Create Gmail, iCloud, Yahoo, or Outlook drafts.
+- Send through Gmail API, iCloud or Yahoo SMTP, or Microsoft Graph after the user confirms recipients, subject, and body.
 - Save message attachments to disk, with optional PDF text extraction.
 - Query-driven Gmail cleanup (`clean`): dry-run count and size, then trash, archive, label or permanently delete, with protected senders/labels.
 - A repeatable Google OAuth setup path each user can own for themselves.
@@ -59,6 +59,7 @@ The user needs:
 - Python 3.11 or newer. Python 3.13 works.
 - A Google Cloud project for Gmail OAuth.
 - An iCloud app-specific password if they want iCloud Mail.
+- A Yahoo app password if they want Yahoo Mail.
 - Nothing extra for Microsoft accounts: they sign in through a browser code (see Microsoft 365 / Outlook Setup).
 
 Use this local directory (it holds config, tokens and the Python environment). Older installs in
@@ -203,6 +204,47 @@ iCloud settings:
 - Password: Apple app-specific password
 
 For custom-domain iCloud addresses, the visible sender address may not be the login username. If authentication fails, try the primary iCloud Mail address or username shown in Apple Mail/iCloud settings, then keep the custom-domain address in the `email` or `--from` field.
+
+## Yahoo Mail Setup
+
+Yahoo Mail uses IMAP for read/drafts and SMTP for send, like iCloud. The user needs a Yahoo
+**app password**, not their normal Yahoo password.
+
+1. Sign in at https://login.yahoo.com/account/security.
+2. Turn on two-step verification if Yahoo asks for it.
+3. Choose **Generate app password** (sometimes under **Other ways to sign in**), name it
+   "Global Email", and generate it.
+4. Store it locally. Do not paste it into chat. On macOS:
+
+```bash
+security add-generic-password -a name@yahoo.com -s global-email-yahoo -w 'app-password'
+```
+
+Add the account with the `yahoo` preset, which fills in the servers
+(`imap.mail.yahoo.com:993`, `smtp.mail.yahoo.com:587` STARTTLS) and uses the full address as the login:
+
+```json
+{
+  "id": "yahoo",
+  "preset": "yahoo",
+  "email": "name@yahoo.com",
+  "password_command": "security find-generic-password -a name@yahoo.com -s global-email-yahoo -w"
+}
+```
+
+On Linux/WSL use `"password_env": "YAHOO_APP_PASSWORD"` instead and export that variable in the
+user's private shell profile. Any field set on the account overrides the preset.
+
+Check the account and its folders:
+
+```bash
+global-email accounts --account yahoo
+global-email folders --account yahoo
+```
+
+Drafts go to the folder the server marks as `\Drafts` (on Yahoo usually `Draft`). Set
+`drafts_mailbox` only if `folders` shows no `\Drafts` flag. Search covers the inbox by default; set
+`mailbox` to search another folder.
 
 ## Microsoft 365 / Outlook Setup
 
@@ -434,6 +476,30 @@ Before sending, restate:
 
 Then wait for a clear instruction like "send it".
 
+## Updating An Existing Install
+
+The latest guide is always at https://skills.sb28.ai/global-email/SKILL.md. Check `version` in the
+installed `package.json` (for example `~/.global-email/package/package.json`) against what the
+guide describes.
+
+Installs from the password-protected package (`~/.global-email/package`) update in place. The user's
+config, tokens and passwords live outside that folder and are not touched. Ask the user for the
+download password if you do not have it:
+
+```bash
+curl -fsSL -H "Authorization: Bearer PASSWORD" \
+  "https://pkg.sb28.ai/global-email/branch:master" -o ~/.global-email/global-email.tgz
+rm -rf ~/.global-email/package.new && mkdir ~/.global-email/package.new
+tar -xzf ~/.global-email/global-email.tgz -C ~/.global-email/package.new --strip-components=1
+rm -rf ~/.global-email/package.old && mv ~/.global-email/package ~/.global-email/package.old
+mv ~/.global-email/package.new ~/.global-email/package
+global-email setup-venv
+global-email accounts
+```
+
+`setup-venv` installs any new Python requirements. If `accounts` fails, move `package.old` back.
+Installs from the public toolkit ZIP update by downloading the ZIP again into the same folder.
+
 ## Operating Pattern For Agents
 
 When the user asks for email help:
@@ -442,7 +508,7 @@ When the user asks for email help:
 2. If the request is broad, default to all accounts, last 7 days, limit 25.
 3. Use `recent` for broad inbox/context requests; it returns thread summaries with participants, latest date, message count, and context snippets.
 4. Use `--recipient EMAIL` or `recipient-search --recipient EMAIL` when the user asks about mail to a specific recipient.
-5. Use Gmail query syntax for Gmail accounts, Outlook/KQL words for Microsoft accounts, and simple text/sender/recipient/subject filters for iCloud IMAP. Prefer `--sender`/`--subject`/`--recipient` when searching every account at once.
+5. Use Gmail query syntax for Gmail accounts, Outlook/KQL words for Microsoft accounts, and simple text/sender/recipient/subject filters for iCloud and Yahoo (IMAP). Prefer `--sender`/`--subject`/`--recipient` when searching every account at once.
 6. Read bodies only for messages needed to answer the user's task.
 7. Group results by account and urgency.
 8. Mention account-level errors instead of hiding them.
@@ -471,6 +537,11 @@ sessions). Rerun `global-email setup-microsoft --account ID`.
 
 Check that the password is an app-specific password, not the Apple Account password. If the mailbox uses a custom domain, try the primary iCloud Mail username for `username` and keep the custom-domain address as the visible `email`.
 
+### Yahoo sign-in fails
+
+Use an app password generated at Yahoo Account Security, not the normal Yahoo password, and make sure
+`email` is the full address. A new app password can take a few minutes to start working.
+
 ### iCloud SMTP send fails
 
 Use `smtp.mail.me.com` on port `587` with STARTTLS. Set `smtp_username` to the primary iCloud Mail address. Some aliases may require `--from` to match an address Apple allows for the account.
@@ -489,4 +560,4 @@ The token may have been created with `readonly`. Rerun `setup-gmail` with `--sco
 
 ## Extending To Other Providers
 
-This bridge already supports generic IMAP read/search and SMTP send through the `imap` provider fields. For Fastmail, Proton Mail Bridge, Outlook IMAP, or other providers, add the provider's IMAP/SMTP host, ports, username, and password helper to `accounts.json`. Prefer provider-specific OAuth only when IMAP/SMTP is unavailable or insufficient.
+This bridge already supports generic IMAP read/search and SMTP send through the `imap` provider fields. For Fastmail, Proton Mail Bridge, or other providers, add the provider's IMAP/SMTP host, ports, username, and password helper to `accounts.json`. Prefer provider-specific OAuth only when IMAP/SMTP is unavailable or insufficient.

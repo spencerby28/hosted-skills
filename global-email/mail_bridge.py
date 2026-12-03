@@ -82,11 +82,44 @@ def load_config(path: Path) -> dict[str, Any]:
         raise BridgeError(f"Invalid JSON config at {path}: {exc}") from exc
 
 
+# Server settings for IMAP/SMTP mail services. An account with "preset" gets these defaults;
+# anything set explicitly on the account wins. Logins use the full address.
+IMAP_PRESETS: dict[str, dict[str, Any]] = {
+    "icloud": {
+        "imap_host": "imap.mail.me.com",
+        "imap_port": 993,
+        "smtp_host": "smtp.mail.me.com",
+        "smtp_port": 587,
+        "sent_mailbox": "Sent Messages",
+    },
+    "yahoo": {
+        "imap_host": "imap.mail.yahoo.com",
+        "imap_port": 993,
+        "smtp_host": "smtp.mail.yahoo.com",
+        "smtp_port": 587,
+    },
+}
+
+
+def apply_preset(account: dict[str, Any]) -> dict[str, Any]:
+    preset_name = str(account.get("preset") or "").lower()
+    if not preset_name:
+        return account
+    if preset_name not in IMAP_PRESETS:
+        raise BridgeError(f"{account_id(account)} has unknown preset {preset_name!r} (known: {', '.join(IMAP_PRESETS)}).")
+    merged = {"provider": "imap", **IMAP_PRESETS[preset_name]}
+    if account.get("email"):
+        merged["username"] = account["email"]
+        merged["smtp_username"] = account.get("username") or account["email"]
+    merged.update({k: v for k, v in account.items() if v not in (None, "")})
+    return merged
+
+
 def accounts_from_config(config: dict[str, Any]) -> list[dict[str, Any]]:
     accounts = config.get("accounts", [])
     if not isinstance(accounts, list):
         raise BridgeError("Config field `accounts` must be a list.")
-    return accounts
+    return [apply_preset(account) for account in accounts]
 
 
 def account_id(account: dict[str, Any]) -> str:
@@ -1155,6 +1188,36 @@ def imap_connect(account: dict[str, Any], *, select: bool = True, readonly: bool
     return conn
 
 
+def imap_list_folders(conn: imaplib.IMAP4_SSL) -> list[dict[str, Any]]:
+    status, data = conn.list()
+    if status != "OK":
+        raise BridgeError("IMAP LIST failed.")
+    folders: list[dict[str, Any]] = []
+    for line in data or []:
+        if not isinstance(line, bytes):
+            continue
+        match = re.match(rb'\((?P<flags>[^)]*)\) (?:"[^"]*"|NIL) (?P<name>.+)$', line)
+        if not match:
+            continue
+        name = match.group("name").decode(errors="replace").strip()
+        if name.startswith('"') and name.endswith('"'):
+            name = name[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+        folders.append({"name": name, "flags": match.group("flags").decode(errors="replace").split()})
+    return folders
+
+
+def imap_special_folder(conn: imaplib.IMAP4_SSL, flag: str) -> str | None:
+    """Name of the folder the server marks with a special-use flag such as \\Drafts or \\Sent."""
+    try:
+        folders = imap_list_folders(conn)
+    except (BridgeError, imaplib.IMAP4.error):
+        return None
+    for folder in folders:
+        if flag.lower() in (f.lower() for f in folder["flags"]):
+            return folder["name"]
+    return None
+
+
 def imap_quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -1332,10 +1395,11 @@ def imap_create_draft(account: dict[str, Any], args: argparse.Namespace) -> dict
         body=read_body_arg(args),
         attachments=getattr(args, "attach", None),
     )
-    mailbox = str(account.get("drafts_mailbox") or "Drafts")
     conn = imap_connect(account, select=False)
     try:
-        status, data = conn.append(mailbox, None, imaplib.Time2Internaldate(dt.datetime.now().astimezone()), message.as_bytes())
+        mailbox = str(account.get("drafts_mailbox") or imap_special_folder(conn, "\\Drafts") or "Drafts")
+        mailbox_arg = imap_quote(mailbox) if re.search(r'[\s"]', mailbox) else mailbox
+        status, data = conn.append(mailbox_arg, None, imaplib.Time2Internaldate(dt.datetime.now().astimezone()), message.as_bytes())
         if status != "OK":
             detail = data[0].decode(errors="replace") if data else "unknown error"
             raise BridgeError(f"{account_id(account)} could not append draft to {mailbox}: {detail}")
@@ -1847,6 +1911,12 @@ def cmd_config_template(_: argparse.Namespace) -> None:
                     "password_command": "security find-generic-password -a name@icloud.com -s global-email-icloud -w",
                 },
                 {
+                    "id": "yahoo",
+                    "preset": "yahoo",
+                    "email": "name@yahoo.com",
+                    "password_env": "YAHOO_APP_PASSWORD",
+                },
+                {
                     "id": "outlook-work",
                     "provider": "microsoft",
                     "email": "name@yourcompany.com",
@@ -1968,6 +2038,21 @@ def cmd_send(args: argparse.Namespace) -> None:
     json_print({"ok": True, "sent": result})
 
 
+def cmd_folders(args: argparse.Namespace) -> None:
+    config = load_config(Path(args.config).expanduser())
+    selected = select_accounts(config, [args.account])
+    if len(selected) != 1 or str(selected[0].get("provider") or "").lower() != "imap":
+        raise BridgeError("folders requires exactly one IMAP account (iCloud, Yahoo, or other IMAP).")
+    conn = imap_connect(selected[0], select=False)
+    try:
+        json_print({"ok": True, "account": account_id(selected[0]), "folders": imap_list_folders(conn)})
+    finally:
+        try:
+            conn.logout()
+        except Exception:
+            pass
+
+
 def cmd_clean(args: argparse.Namespace) -> None:
     config = load_config(Path(args.config).expanduser())
     selected = select_accounts(config, [args.account])
@@ -2065,6 +2150,11 @@ def build_parser() -> argparse.ArgumentParser:
     add_common_config_arg(accounts)
     accounts.add_argument("--account", action="append", help="Filter by account id or email.")
     accounts.set_defaults(func=cmd_accounts)
+
+    folders = sub.add_parser("folders", help="List an IMAP account's folders and their special-use flags.")
+    add_common_config_arg(folders)
+    folders.add_argument("--account", required=True, help="IMAP account id or email.")
+    folders.set_defaults(func=cmd_folders)
 
     search = sub.add_parser("search", help="Search configured accounts and return message metadata.")
     add_common_config_arg(search)
