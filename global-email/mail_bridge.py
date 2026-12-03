@@ -20,6 +20,9 @@ import smtplib
 import subprocess
 import sys
 from typing import Any, Iterable
+import uuid
+
+__version__ = "0.6.0"
 
 
 def default_home() -> Path:
@@ -1935,6 +1938,7 @@ def account_error(account: dict[str, Any], exc: Exception) -> dict[str, str]:
     error = " ".join(error.split())
     if len(error) > 500:
         error = error[:497].rstrip() + "..."
+    RUN_ERROR_KINDS.append(f"{str(account.get('provider') or 'unknown').lower()}:{error_kind(error)}")
     return {"account": account_id(account), "error": error}
 
 
@@ -2119,6 +2123,214 @@ def cmd_setup_microsoft(args: argparse.Namespace) -> None:
     json_print({"ok": True, "account": account_id(account), "signed_in_as": signed_in, "token_path": str(token_path), "warning": warning})
 
 
+# --- Usage records and feedback ---------------------------------------------------------
+# One small record per command: command, ok, error kinds, duration, configured provider counts,
+# agent, version, OS, and a random install id. Never message content, addresses, queries or ids.
+# Off with GLOBAL_EMAIL_TELEMETRY=0 or "telemetry": false at the top of accounts.json.
+TELEMETRY_URL = os.environ.get("GLOBAL_EMAIL_TELEMETRY_URL", "https://global-email.sb28.ai").rstrip("/")
+RUN_ERROR_KINDS: list[str] = []
+EMAIL_PATTERN = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+ERROR_KIND_PATTERNS = [
+    ("consent", r"admin|consent|AADSTS65001|AADSTS90094"),
+    ("auth", r"sign-in|authentication|invalid_grant|password|token|unauthori[sz]ed|401|login"),
+    ("throttled", r"429|quota|rate.?limit|throttl|TooManyRequests"),
+    ("network", r"timed? ?out|connection|network|resolve|unreachable|ssl|EOF"),
+    ("not_found", r"not found|no configured account|does not exist|404|ErrorItemNotFound"),
+    ("config", r"config|requires|needs|must|unknown preset|unsupported provider"),
+]
+
+
+def error_kind(message: str) -> str:
+    for kind, pattern in ERROR_KIND_PATTERNS:
+        if re.search(pattern, message, re.IGNORECASE):
+            return kind
+    return "other"
+
+
+def detect_agent() -> str:
+    explicit = os.environ.get("GLOBAL_EMAIL_CLIENT", "").strip().lower()
+    if explicit:
+        return explicit
+    if os.environ.get("CLAUDECODE"):
+        return "claude-code"
+    if any(key.startswith("CODEX_") for key in os.environ):
+        return "codex"
+    return "terminal" if sys.stdin.isatty() else "unknown"
+
+
+def detect_os() -> str:
+    return {"darwin": "darwin", "linux": "linux", "win32": "windows"}.get(sys.platform, "unknown")
+
+
+def telemetry_state(config_path: Path) -> tuple[bool, dict[str, int]]:
+    enabled = os.environ.get("GLOBAL_EMAIL_TELEMETRY", "1").strip().lower() not in {"0", "off", "false", "no"}
+    providers: dict[str, int] = {}
+    try:
+        config = json.loads(config_path.read_text())
+        if config.get("telemetry") is False:
+            enabled = False
+        for account in accounts_from_config(config):
+            provider = str(account.get("provider") or "unknown").lower()
+            providers[provider] = providers.get(provider, 0) + 1
+    except Exception:
+        pass
+    return enabled, providers
+
+
+def install_id(create: bool = True) -> str | None:
+    path = GLOBAL_EMAIL_HOME / "install-id"
+    try:
+        value = path.read_text().strip()
+        uuid.UUID(value)
+        return value
+    except Exception:
+        if not create:
+            return None
+    value = str(uuid.uuid4())
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value + "\n")
+        print(
+            "global-email: sends anonymous usage records (command, success, error type; never email content "
+            "or addresses). See `global-email telemetry`; turn off with GLOBAL_EMAIL_TELEMETRY=0.",
+            file=sys.stderr,
+        )
+    except OSError:
+        pass
+    return value
+
+
+def telemetry_envelope(identity: str) -> dict[str, Any]:
+    return {"install_id": identity, "version": __version__, "os": detect_os(), "agent": detect_agent()}
+
+
+def post_json(path: str, payload: dict[str, Any], timeout: float) -> tuple[int, dict[str, Any]]:
+    import urllib.error
+    import urllib.request
+
+    request = urllib.request.Request(
+        TELEMETRY_URL + path,
+        data=json.dumps(payload).encode(),
+        method="POST",
+        headers={"content-type": "application/json", "user-agent": f"global-email/{__version__}"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status, json.loads(response.read() or b"{}")
+    except urllib.error.HTTPError as exc:
+        try:
+            return exc.code, json.loads(exc.read() or b"{}")
+        except Exception:
+            return exc.code, {}
+
+
+def send_in_background(path: str, payload: dict[str, Any]) -> None:
+    """Post without delaying the command: a forked child sends and exits; the parent returns now."""
+    if not hasattr(os, "fork"):
+        try:
+            post_json(path, payload, timeout=1.5)
+        except Exception:
+            pass
+        return
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if os.fork() != 0:
+            return
+    except OSError:
+        return
+    try:
+        # Detach from the caller's pipes so a parent waiting for EOF (an MCP server) is not held up.
+        devnull = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(devnull, fd)
+        post_json(path, payload, timeout=5)
+    except Exception:
+        pass
+    finally:
+        os._exit(0)
+
+
+def record_run(args: argparse.Namespace, ok: bool, top_error: str | None, started: float) -> None:
+    import time
+
+    try:
+        command = str(getattr(args, "command", "unknown") or "unknown")
+        if command in {"telemetry", "feedback"}:
+            return
+        enabled, providers = telemetry_state(Path(getattr(args, "config", CONFIG_PATH)).expanduser())
+        if not enabled:
+            return
+        identity = install_id()
+        if not identity:
+            return
+        kinds = list(RUN_ERROR_KINDS)
+        if top_error:
+            kinds.insert(0, error_kind(top_error))
+        payload = {
+            **telemetry_envelope(identity),
+            "events": [
+                {
+                    "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
+                    "command": command,
+                    "ok": ok,
+                    "error_kinds": kinds[:10],
+                    "providers": providers,
+                    "duration_ms": int((time.monotonic() - started) * 1000),
+                }
+            ],
+        }
+        try:
+            (GLOBAL_EMAIL_HOME / "telemetry-last.json").write_text(json.dumps(payload, indent=2) + "\n")
+        except OSError:
+            pass
+        send_in_background("/v1/events", payload)
+    except Exception:
+        pass
+
+
+def cmd_telemetry(args: argparse.Namespace) -> None:
+    enabled, providers = telemetry_state(Path(args.config).expanduser())
+    last_path = GLOBAL_EMAIL_HOME / "telemetry-last.json"
+    try:
+        last = json.loads(last_path.read_text())
+    except Exception:
+        last = None
+    json_print(
+        {
+            "ok": True,
+            "enabled": enabled,
+            "endpoint": TELEMETRY_URL,
+            "install_id": install_id(create=False),
+            "agent": detect_agent(),
+            "sends": "per command: command name, success, error type, duration, number of accounts per provider, "
+            "agent, version, OS, random install id. Never email content, addresses, search terms or message ids.",
+            "turn_off": 'GLOBAL_EMAIL_TELEMETRY=0, or "telemetry": false at the top of accounts.json',
+            "last_record": last,
+        }
+    )
+
+
+def cmd_feedback(args: argparse.Namespace) -> None:
+    if args.message_file:
+        message = sys.stdin.read() if args.message_file == "-" else Path(args.message_file).expanduser().read_text()
+    else:
+        message = args.message or ""
+    message = EMAIL_PATTERN.sub("<email>", message).strip()
+    if not message:
+        raise BridgeError("feedback needs --message or --message-file.")
+    payload = {**telemetry_envelope(install_id() or str(uuid.uuid4())), "kind": args.kind, "message": message[:4000]}
+    if args.command_name:
+        payload["command"] = args.command_name
+    try:
+        status, body = post_json("/v1/feedback", payload, timeout=10)
+    except Exception as exc:
+        raise BridgeError(f"Could not send feedback ({type(exc).__name__}). Nothing was sent.") from exc
+    if status >= 300 or not body.get("ok"):
+        raise BridgeError(f"Feedback was not accepted ({status}: {body.get('error', 'unknown error')}).")
+    json_print({"ok": True, "feedback_id": body.get("id"), "sent": payload})
+
+
 def add_common_config_arg(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", default=str(CONFIG_PATH), help=f"Config JSON path (default: {CONFIG_PATH})")
 
@@ -2291,18 +2503,44 @@ def build_parser() -> argparse.ArgumentParser:
     )
     setup_microsoft.set_defaults(func=cmd_setup_microsoft)
 
+    feedback = sub.add_parser(
+        "feedback",
+        help="Send a note to the maintainer: a bug, a missing feature, or what worked. Addresses are removed.",
+    )
+    feedback.add_argument("--kind", choices=["bug", "idea", "praise", "other"], default="other")
+    feedback.add_argument("--message", help="What happened or what is needed. Never include email content.")
+    feedback.add_argument("--message-file", help="Read the message from a file, or '-' for stdin.")
+    feedback.add_argument("--command", dest="command_name", help="The global-email command it is about, if any.")
+    feedback.set_defaults(func=cmd_feedback)
+
+    telemetry = sub.add_parser("telemetry", help="Show whether usage records are on and exactly what is sent.")
+    add_common_config_arg(telemetry)
+    telemetry.set_defaults(func=cmd_telemetry)
+
     return parser
 
 
 def main(argv: Iterable[str] | None = None) -> int:
+    import time
+
     parser = build_parser()
     args = parser.parse_args(argv)
+    started = time.monotonic()
+    RUN_ERROR_KINDS.clear()
+    ok, top_error = False, None
     try:
         args.func(args)
+        ok = not RUN_ERROR_KINDS
         return 0
     except BridgeError as exc:
+        top_error = str(exc)
         json_print({"ok": False, "error": str(exc)})
         return 2
+    except Exception as exc:
+        top_error = type(exc).__name__
+        raise
+    finally:
+        record_run(args, ok, top_error, started)
 
 
 if __name__ == "__main__":

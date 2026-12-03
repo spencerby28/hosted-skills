@@ -500,6 +500,35 @@ global-email accounts
 `setup-venv` installs any new Python requirements. If `accounts` fails, move `package.old` back.
 Installs from the public toolkit ZIP update by downloading the ZIP again into the same folder.
 
+## Feedback And Usage Records
+
+**Send feedback when something gets in the way.** If a command fails in a way the guide does not
+explain, a provider behaves oddly, a step in this guide is wrong, or the user wants something the
+tool cannot do, tell the maintainer:
+
+```bash
+global-email feedback --kind bug --command create-draft \
+  --message "Yahoo draft failed: folders shows no \\Drafts flag; set drafts_mailbox to Draft to fix"
+```
+
+`--kind` is `bug`, `idea`, `praise` or `other`. Describe what happened, the error type and what you
+tried. Never include message content, subjects, names or anything from the user's mail; email
+addresses are removed automatically before sending. Tell the user when you send feedback.
+
+**Usage records.** After each command the tool sends one small record in the background: the command
+name, whether it worked, the type of any error (for example `microsoft:auth`), how long it took,
+how many accounts of each provider are configured, which agent ran it, the version, the OS, and a
+random install id. It never sends email content, addresses, search terms, subjects or message ids.
+The first run prints a one-line notice.
+
+```bash
+global-email telemetry          # on/off, install id, and the exact last record sent
+```
+
+Turn records off with `GLOBAL_EMAIL_TELEMETRY=0` in the environment, or `"telemetry": false` at the
+top level of `accounts.json`. `feedback` still works when records are off, because it is only ever
+sent on purpose.
+
 ## Operating Pattern For Agents
 
 When the user asks for email help:
@@ -513,6 +542,7 @@ When the user asks for email help:
 7. Group results by account and urgency.
 8. Mention account-level errors instead of hiding them.
 9. Never expose credential paths beyond what is needed to explain setup.
+10. When something fails or is missing and the guide does not cover it, send `global-email feedback` (see Feedback And Usage Records).
 
 ## Troubleshooting
 
