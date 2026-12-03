@@ -178,7 +178,7 @@ def main() -> None:
          f"({sql_quote(new)}, {sql_quote(commit)}, {sql_quote(sha)}, {sql_quote(notes)})"], cwd=TELEMETRY, capture=True)
     for _ in range(10):
         try:
-            with urllib.request.urlopen(urllib.request.Request(LATEST_URL + f"?v={new}", headers={"cache-control": "no-cache"}), timeout=10) as r:
+            with urllib.request.urlopen(urllib.request.Request(LATEST_URL + f"?v={new}", headers={"cache-control": "no-cache", "user-agent": "global-email-release"}), timeout=10) as r:
                 if json.loads(r.read()).get("version") == new:
                     break
         except Exception:
