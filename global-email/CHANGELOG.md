@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0 (2026-12-03)
+
+- Outlook calendar: global-email calendar lists events, create-event adds them (with attendees it sends invitations, so confirm first)
+- Microsoft accounts signed in before 0.8.0 run setup-microsoft once more to approve calendar access
+- Calendar is built on a provider table so Google Calendar can be added next
+
 ## 0.7.1 (2026-12-03)
 
 - ZIP launcher finds mail_bridge.py when it is reached through a symlink

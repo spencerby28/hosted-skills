@@ -22,7 +22,7 @@ import sys
 from typing import Any, Iterable
 import uuid
 
-__version__ = "0.7.1"
+__version__ = "0.8.0"
 
 
 def default_home() -> Path:
@@ -1515,7 +1515,7 @@ def smtp_send(account: dict[str, Any], args: argparse.Namespace) -> dict[str, An
 GRAPH_DEFAULT_CLIENT_ID = os.environ.get("GLOBAL_EMAIL_MS_CLIENT_ID", "f1c66df7-364b-4197-8a40-9ace4c58e3d3")
 GRAPH_DEFAULT_AUTHORITY = "https://login.microsoftonline.com/common"
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
-GRAPH_SCOPES = ["Mail.ReadWrite", "Mail.Send", "User.Read"]  # MSAL adds offline_access/openid/profile.
+GRAPH_SCOPES = ["Mail.ReadWrite", "Mail.Send", "Calendars.ReadWrite", "User.Read"]  # MSAL adds offline_access/openid/profile.
 GRAPH_READ_RETRIES = 4
 GRAPH_LIST_FIELDS = (
     "id,conversationId,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,"
@@ -1837,6 +1837,204 @@ def graph_send(account: dict[str, Any], args: argparse.Namespace) -> dict[str, A
     }
 
 
+# --- Calendar ---------------------------------------------------------------------------
+# Provider-neutral core: every provider returns events in one shape (calendar_event), and the
+# CALENDAR_PROVIDERS table maps a provider name to its list/create functions. Adding a provider
+# (for example Google Calendar) means writing those two functions and adding one table entry;
+# the commands, sorting, filtering and output do not change.
+#
+# Event shape: account, account_email, provider, event_id, calendar, title, start, end, all_day,
+# timezone, location, organizer, attendees [{email, name, response}], my_response, online_meeting_url,
+# show_as, cancelled, web_link, snippet.
+
+
+def local_zone() -> dt.tzinfo:
+    name = os.environ.get("GLOBAL_EMAIL_TZ") or os.environ.get("TZ")
+    if name:
+        try:
+            from zoneinfo import ZoneInfo
+
+            return ZoneInfo(name)
+        except Exception:
+            pass
+    return dt.datetime.now().astimezone().tzinfo or dt.timezone.utc
+
+
+def calendar_window(args: argparse.Namespace) -> tuple[dt.datetime, dt.datetime]:
+    zone = local_zone()
+    if getattr(args, "start", None):
+        try:
+            start = dt.datetime.combine(dt.date.fromisoformat(args.start), dt.time(), tzinfo=zone)
+        except ValueError as exc:
+            raise BridgeError("--start must be YYYY-MM-DD") from exc
+    else:
+        start = dt.datetime.now(zone).replace(hour=0, minute=0, second=0, microsecond=0)
+    days = int(getattr(args, "days", None) or 7)
+    if days < 1 or days > 366:
+        raise BridgeError("--days must be between 1 and 366")
+    return start, start + dt.timedelta(days=days)
+
+
+def parse_event_time(value: str, name: str) -> dt.datetime:
+    """Accept YYYY-MM-DDTHH:MM (local time) or a full ISO time with offset."""
+    try:
+        parsed = dt.datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise BridgeError(f"{name} must look like 2026-12-05T14:30") from exc
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=local_zone())
+
+
+def calendar_event(account: dict[str, Any], provider: str, **fields: Any) -> dict[str, Any]:
+    event = {
+        "account": account_id(account),
+        "account_email": account.get("email"),
+        "provider": provider,
+        "event_id": None,
+        "calendar": None,
+        "title": "",
+        "start": None,
+        "end": None,
+        "all_day": False,
+        "timezone": None,
+        "location": "",
+        "organizer": "",
+        "attendees": [],
+        "my_response": None,
+        "online_meeting_url": None,
+        "show_as": None,
+        "cancelled": False,
+        "web_link": None,
+        "snippet": "",
+    }
+    event.update(fields)
+    return event
+
+
+def event_matches(event: dict[str, Any], args: argparse.Namespace) -> bool:
+    query = (getattr(args, "query", None) or "").lower()
+    if query:
+        haystack = " ".join([event["title"], event["location"], event["snippet"], event["organizer"]]).lower()
+        if query not in haystack:
+            return False
+    attendee = (getattr(args, "attendee", None) or "").lower()
+    if attendee:
+        people = [event["organizer"]] + [f"{a.get('name', '')} {a.get('email', '')}" for a in event["attendees"]]
+        if not any(attendee in person.lower() for person in people):
+            return False
+    if event["cancelled"] and not getattr(args, "include_cancelled", False):
+        return False
+    return True
+
+
+GRAPH_EVENT_FIELDS = (
+    "id,subject,start,end,isAllDay,location,organizer,attendees,responseStatus,onlineMeeting,"
+    "onlineMeetingUrl,showAs,isCancelled,webLink,bodyPreview,originalStartTimeZone"
+)
+
+
+def graph_event_time(value: dict[str, Any] | None, all_day: bool, zone: dt.tzinfo) -> str | None:
+    if not value or not value.get("dateTime"):
+        return None
+    # Requested with Prefer: outlook.timezone="UTC", so dateTime is UTC without an offset.
+    moment = dt.datetime.fromisoformat(value["dateTime"][:26]).replace(tzinfo=dt.timezone.utc)
+    if all_day:
+        return moment.date().isoformat()
+    return moment.astimezone(zone).isoformat(timespec="minutes")
+
+
+def graph_calendar_event(account: dict[str, Any], item: dict[str, Any], zone: dt.tzinfo) -> dict[str, Any]:
+    all_day = bool(item.get("isAllDay"))
+    attendees = [
+        {
+            "email": (a.get("emailAddress") or {}).get("address", ""),
+            "name": (a.get("emailAddress") or {}).get("name", ""),
+            "response": (a.get("status") or {}).get("response"),
+        }
+        for a in item.get("attendees") or []
+    ]
+    return calendar_event(
+        account,
+        "microsoft",
+        event_id=item.get("id"),
+        calendar="primary",
+        title=item.get("subject") or "",
+        start=graph_event_time(item.get("start"), all_day, zone),
+        end=graph_event_time(item.get("end"), all_day, zone),
+        all_day=all_day,
+        timezone=item.get("originalStartTimeZone"),
+        location=((item.get("location") or {}).get("displayName") or ""),
+        organizer=graph_address(item.get("organizer")),
+        attendees=attendees,
+        my_response=(item.get("responseStatus") or {}).get("response"),
+        online_meeting_url=(item.get("onlineMeeting") or {}).get("joinUrl") or item.get("onlineMeetingUrl"),
+        show_as=item.get("showAs"),
+        cancelled=bool(item.get("isCancelled")),
+        web_link=item.get("webLink"),
+        snippet=snippet(item.get("bodyPreview") or ""),
+    )
+
+
+def graph_list_events(account: dict[str, Any], args: argparse.Namespace) -> list[dict[str, Any]]:
+    start, end = calendar_window(args)
+    zone = local_zone()
+    params = {
+        "startDateTime": start.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+        "endDateTime": end.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+        "$select": GRAPH_EVENT_FIELDS,
+        "$orderby": "start/dateTime",
+        "$top": 100,
+    }
+    headers = {"Prefer": 'outlook.timezone="UTC", IdType="ImmutableId"'}
+    page = graph_request(account, "GET", "/me/calendarView", params=params, extra_headers=headers)
+    items: list[dict[str, Any]] = []
+    while True:
+        items.extend(page.get("value") or [])
+        next_link = page.get("@odata.nextLink")
+        if not next_link or len(items) >= 1000:
+            break
+        page = graph_request(account, "GET", next_link, extra_headers=headers)
+    return [graph_calendar_event(account, item, zone) for item in items]
+
+
+def graph_create_event(account: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
+    start = parse_event_time(args.start, "--start")
+    end = parse_event_time(args.end, "--end") if args.end else start + dt.timedelta(minutes=int(args.minutes or 30))
+    if end <= start:
+        raise BridgeError("--end must be after --start")
+    body: dict[str, Any] = {
+        "subject": args.title,
+        "start": {"dateTime": start.astimezone(dt.timezone.utc).replace(tzinfo=None).isoformat(), "timeZone": "UTC"},
+        "end": {"dateTime": end.astimezone(dt.timezone.utc).replace(tzinfo=None).isoformat(), "timeZone": "UTC"},
+    }
+    if args.location:
+        body["location"] = {"displayName": args.location}
+    if args.description:
+        body["body"] = {"contentType": "text", "content": args.description}
+    attendees = split_addresses(args.attendees)
+    if attendees:
+        body["attendees"] = [{"emailAddress": {"address": a}, "type": "required"} for a in attendees]
+    if args.online:
+        body["isOnlineMeeting"] = True
+        body["onlineMeetingProvider"] = "teamsForBusiness"
+    created = graph_request(account, "POST", "/me/events", json_body=body,
+                            extra_headers={"Prefer": 'outlook.timezone="UTC", IdType="ImmutableId"'})
+    event = graph_calendar_event(account, created, local_zone())
+    event["invitations_sent_to"] = attendees
+    return event
+
+
+# provider -> (list events, create event). Register new calendar providers here.
+CALENDAR_PROVIDERS: dict[str, tuple[Any, Any]] = {
+    "microsoft": (graph_list_events, graph_create_event),
+}
+
+
+def calendar_provider(account: dict[str, Any]) -> tuple[Any, Any] | None:
+    if account.get("calendar") is False:
+        return None
+    return CALENDAR_PROVIDERS.get(str(account.get("provider") or "").lower())
+
+
 def provider_status(account: dict[str, Any]) -> dict[str, Any]:
     provider = str(account.get("provider") or "").lower()
     status: dict[str, Any] = {
@@ -1877,6 +2075,7 @@ def provider_status(account: dict[str, Any]) -> dict[str, Any]:
         )
     else:
         status.update({"ready": False, "error": "Unsupported provider"})
+    status["calendar"] = calendar_provider(account) is not None
     return status
 
 
@@ -2046,6 +2245,45 @@ def cmd_send(args: argparse.Namespace) -> None:
     else:
         raise BridgeError(f"Unsupported provider: {provider}")
     json_print({"ok": True, "sent": result})
+
+
+def cmd_calendar(args: argparse.Namespace) -> None:
+    config = load_config(Path(args.config).expanduser())
+    selected = select_accounts(config, args.account)
+    start, end = calendar_window(args)
+    events: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    skipped: list[str] = []
+    for account in selected:
+        handlers = calendar_provider(account)
+        if handlers is None:
+            skipped.append(account_id(account))
+            continue
+        try:
+            events.extend(e for e in handlers[0](account, args) if event_matches(e, args))
+        except Exception as exc:
+            errors.append(account_error(account, exc))
+    events.sort(key=lambda e: (str(e.get("start") or ""), e.get("account") or ""))
+    json_print(
+        {
+            "ok": not errors,
+            "window": {"start": start.isoformat(timespec="minutes"), "end": end.isoformat(timespec="minutes")},
+            "events": events[: args.limit],
+            "errors": errors,
+            "accounts_without_calendar": skipped,
+        }
+    )
+
+
+def cmd_create_event(args: argparse.Namespace) -> None:
+    config = load_config(Path(args.config).expanduser())
+    selected = select_accounts(config, [args.account])
+    if len(selected) != 1:
+        raise BridgeError("create-event requires exactly one account.")
+    handlers = calendar_provider(selected[0])
+    if handlers is None:
+        raise BridgeError(f"{account_id(selected[0])} has no calendar support yet (supported: {', '.join(CALENDAR_PROVIDERS)}).")
+    json_print({"ok": True, "event": handlers[1](selected[0], args)})
 
 
 def cmd_folders(args: argparse.Namespace) -> None:
@@ -2501,6 +2739,33 @@ def build_parser() -> argparse.ArgumentParser:
     create_draft.add_argument("--from", dest="from_addr", help="From address or verified send-as alias.")
     create_draft.add_argument("--attach", action="append", help="File to attach; repeat for several.")
     create_draft.set_defaults(func=cmd_create_draft)
+
+    calendar = sub.add_parser("calendar", help="List calendar events across accounts (Microsoft today).")
+    add_common_config_arg(calendar)
+    calendar.add_argument("--account", action="append", help="Account id or email. Repeat for several; omit for all.")
+    calendar.add_argument("--start", help="First day YYYY-MM-DD (default: today, local time).")
+    calendar.add_argument("--days", type=int, default=7, help="Number of days to show (default 7).")
+    calendar.add_argument("--query", help="Only events whose title, location, notes or organizer contain this text.")
+    calendar.add_argument("--attendee", help="Only events with this person (name or address) as organizer or attendee.")
+    calendar.add_argument("--include-cancelled", action="store_true", help="Also show cancelled events.")
+    calendar.add_argument("--limit", type=int, default=200, help="Maximum events to return.")
+    calendar.set_defaults(func=cmd_calendar)
+
+    create_event = sub.add_parser(
+        "create-event", help="Create a calendar event. With --attendees this SENDS invitations: confirm first."
+    )
+    add_common_config_arg(create_event)
+    create_event.add_argument("--account", required=True, help="Account id or email.")
+    create_event.add_argument("--title", required=True, help="Event title.")
+    create_event.add_argument("--start", required=True, help="Start, e.g. 2026-12-05T14:30 (local time) or ISO with offset.")
+    end_group = create_event.add_mutually_exclusive_group()
+    end_group.add_argument("--end", help="End time, same format as --start.")
+    end_group.add_argument("--minutes", type=int, help="Length in minutes (default 30).")
+    create_event.add_argument("--location", help="Location text.")
+    create_event.add_argument("--description", help="Plain-text notes.")
+    create_event.add_argument("--attendees", help="Comma-separated addresses; they receive invitations.")
+    create_event.add_argument("--online", action="store_true", help="Add an online meeting link (Teams, where available).")
+    create_event.set_defaults(func=cmd_create_event)
 
     send = sub.add_parser("send", help="Send an email through Gmail API, iCloud SMTP or Microsoft Graph.")
     add_common_config_arg(send)

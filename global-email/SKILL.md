@@ -23,6 +23,7 @@ through a small Python CLI, and outbound email is only sent after explicit user 
   (work, school, GoDaddy-hosted Microsoft 365, and personal outlook.com/hotmail).
 - Show recent thread summaries with participants, snippets, and context messages.
 - Filter searches directly by recipient email across To/Cc/Bcc.
+- List calendar events and create events for Microsoft 365 / Outlook.com accounts (`calendar`, `create-event`).
 - Create Gmail, iCloud, Yahoo, or Outlook drafts.
 - Send through Gmail API, iCloud or Yahoo SMTP, or Microsoft Graph after the user confirms recipients, subject, and body.
 - Save message attachments to disk, with optional PDF text extraction.
@@ -49,6 +50,7 @@ Download the toolkit ZIP or fetch individual files from:
 - Never copy a Google OAuth client file out of someone else's install. Use either the shared client the maintainer provides through the download password (see Google OAuth Setup) or the user's own Google Cloud project.
 - Treat email as read-first. Create drafts only when asked. Send mail only after the user explicitly confirms the exact recipients, subject, and body.
 - If a command returns email snippets, summarize only what is needed for the task.
+- `create-event` with `--attendees` sends invitations to those people. Treat it like `send`: restate the account, title, time, attendees and location, and wait for a clear yes. Without attendees it only adds the event to the user's own calendar.
 - `clean` is a dry run unless `--execute` is passed. Show the user the dry-run count, size and top senders, and get explicit approval of the exact query and action before executing. Prefer `trash` (undoable) over `delete` (permanent).
 
 ## Setup Overview
@@ -279,8 +281,10 @@ Microsoft accounts use Microsoft Graph. The toolkit ships with a public client I
 client ID is not a secret; sign-in tokens are written only to the user's own machine.
 
 The app asks for: read and write mail (`Mail.ReadWrite`, needed for drafts), send mail
-(`Mail.Send`), the user's basic profile (`User.Read`), and staying signed in (`offline_access`).
-It cannot see calendars, files, or other people's mailboxes.
+(`Mail.Send`), read and write the user's own calendar (`Calendars.ReadWrite`), the user's basic
+profile (`User.Read`), and staying signed in (`offline_access`). It cannot see files or other
+people's mailboxes or calendars. Accounts signed in before version 0.8.0 need to rerun
+`setup-microsoft` once to approve calendar access.
 
 Add one entry per Microsoft mailbox to `accounts.json`:
 
@@ -471,6 +475,38 @@ global-email clean --account gmail-personal --query "in:trash" --action delete -
 - Other actions: `archive` (remove from Inbox), `label --add-label ID --remove-label ID`, `untrash`.
 - Each action checks the token's scopes first and names the `setup-gmail` command to run if a scope is missing.
 
+## Calendar
+
+`calendar` lists events across every account that has calendar support. Today that is Microsoft
+365 / Outlook.com accounts; Gmail, iCloud and Yahoo accounts are listed under
+`accounts_without_calendar` until their calendar support is added. `global-email accounts` shows
+`"calendar": true` for each account that supports it.
+
+```bash
+global-email calendar                      # today and the next 6 days, all accounts
+global-email calendar --days 1             # just today
+global-email calendar --start 2026-12-08 --days 5 --account outlook-work
+global-email calendar --query "review" --attendee bob@example.com
+```
+
+Times are shown in the computer's local time zone (set `GLOBAL_EMAIL_TZ`, e.g.
+`America/Los_Angeles`, to override). All-day events show a date instead of a time. Each event has
+`title`, `start`, `end`, `location`, `organizer`, `attendees` (with their responses), `my_response`,
+`online_meeting_url`, `show_as` (busy/free/tentative) and `web_link`. Cancelled events are hidden
+unless `--include-cancelled` is passed.
+
+Create an event (confirm first if it has attendees; see Safety Rules):
+
+```bash
+global-email create-event --account outlook-work --title "Planning" \
+  --start 2026-12-08T14:00 --minutes 45 --location "Office" \
+  --attendees bob@example.com --online
+```
+
+`--start`/`--end` take local times like `2026-12-08T14:00`. `--online` adds a Teams link where the
+account supports it. To stop an account from being used for calendar, set `"calendar": false` on it in
+`accounts.json`.
+
 ## Draft And Send
 
 Create a draft:
@@ -567,6 +603,7 @@ When the user asks for email help:
 
 1. Run `accounts` first.
 2. If the request is broad, default to all accounts, last 7 days, limit 25.
+   For "what's on my calendar" or scheduling questions, use `calendar` (defaults to the next 7 days).
 3. Use `recent` for broad inbox/context requests; it returns thread summaries with participants, latest date, message count, and context snippets.
 4. Use `--recipient EMAIL` or `recipient-search --recipient EMAIL` when the user asks about mail to a specific recipient.
 5. Use Gmail query syntax for Gmail accounts, Outlook/KQL words for Microsoft accounts, and simple text/sender/recipient/subject filters for iCloud and Yahoo (IMAP). Prefer `--sender`/`--subject`/`--recipient` when searching every account at once.
