@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.1 (2026-12-07)
+
+- Outlook search now warns when it stops near 250 results instead of silently returning fewer; new --until lets you search in date windows
+
 ## 0.8.0 (2026-12-03)
 
 - Outlook calendar: global-email calendar lists events, create-event adds them (with attendees it sends invitations, so confirm first)
