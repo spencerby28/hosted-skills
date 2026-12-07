@@ -1536,7 +1536,7 @@ GRAPH_SCOPES = ["Mail.ReadWrite", "Mail.Send", "Calendars.ReadWrite", "User.Read
 GRAPH_READ_RETRIES = 4
 GRAPH_LIST_FIELDS = (
     "id,conversationId,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,"
-    "bccRecipients,subject,bodyPreview,isRead,isDraft,internetMessageId"
+    "bccRecipients,subject,bodyPreview,isRead,isDraft,internetMessageId,parentFolderId"
 )
 
 
@@ -1716,7 +1716,24 @@ def graph_addresses(entries: list[dict[str, Any]] | None) -> str:
     return ", ".join(a for a in (graph_address(e) for e in entries or []) if a)
 
 
-def graph_metadata_message(account: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
+def graph_sent_folder_id(account: dict[str, Any]) -> str | None:
+    """Id of the account's Sent Items folder, or None when Graph will not say (callers then compare addresses)."""
+    try:
+        return graph_request(account, "GET", "/me/mailFolders/sentitems", params={"$select": "id"}).get("id")
+    except Exception:
+        return None
+
+
+def graph_is_sent(account: dict[str, Any], item: dict[str, Any], sent_folder_id: str | None) -> bool:
+    if sent_folder_id and item.get("parentFolderId"):
+        return item["parentFolderId"] == sent_folder_id
+    sender = ((item.get("from") or {}).get("emailAddress") or {}).get("address") or ""
+    return bool(sender) and sender.lower() == str(account.get("email") or "").lower()
+
+
+def graph_metadata_message(
+    account: dict[str, Any], item: dict[str, Any], sent_folder_id: str | None = None
+) -> dict[str, Any]:
     when = item.get("receivedDateTime") or item.get("sentDateTime") or ""
     return {
         "account": account_id(account),
@@ -1724,6 +1741,8 @@ def graph_metadata_message(account: dict[str, Any], item: dict[str, Any]) -> dic
         "provider": "microsoft",
         "message_id": item.get("id"),
         "thread_id": item.get("conversationId"),
+        "folder_id": item.get("parentFolderId"),
+        "is_sent": graph_is_sent(account, item, sent_folder_id),
         "date": when,
         "date_iso": when.replace("Z", "+00:00") if when else None,
         "from": graph_address(item.get("from")),
@@ -1747,7 +1766,8 @@ def graph_list(account: dict[str, Any], args: argparse.Namespace, limit: int) ->
         if len(items) >= limit or not next_link:
             break
         page = graph_request(account, "GET", next_link)
-    return [graph_metadata_message(account, item) for item in items[:limit]]
+    sent_folder_id = graph_sent_folder_id(account) if items else None
+    return [graph_metadata_message(account, item, sent_folder_id) for item in items[:limit]]
 
 
 def graph_search(account: dict[str, Any], args: argparse.Namespace) -> list[dict[str, Any]]:
@@ -1795,7 +1815,7 @@ def graph_read(
     raw = graph_request(account, "GET", path + "/$value", raw=True, extra_headers={"Accept": "*/*"})
     msg = email.message_from_bytes(raw)
     body = body_from_email_message(msg)
-    result = graph_metadata_message(account, meta)
+    result = graph_metadata_message(account, meta, graph_sent_folder_id(account))
     result.update(
         {
             "message_id_header": meta.get("internetMessageId") or normalize_header(msg.get("Message-ID")),

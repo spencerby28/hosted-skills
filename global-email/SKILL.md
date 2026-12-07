@@ -330,6 +330,10 @@ results, however high `--limit` is. When that happens the result carries a `warn
 bulk job, search in date windows with `--since` and `--until` (`--until` excludes the day itself)
 and split any window that comes back near 250.
 
+Each Outlook result also carries `is_sent` (true for mail in the Sent Items folder) and `folder_id`
+(Outlook's id for the folder it sits in), so a sync can tell mail you sent from mail you received
+without comparing addresses.
+
 ### Work or school account says an admin must approve the app
 
 Some organizations, including many GoDaddy-hosted Microsoft 365 tenants, do not let users approve

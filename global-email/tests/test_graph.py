@@ -90,6 +90,21 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(out[0]["labels"], ["UNREAD"])
         self.assertEqual(out[0]["date_iso"], "2026-12-01T10:00:00+00:00")
 
+    def test_results_say_which_folder_and_whether_sent(self):
+        mine = {**item("a", "c1", "2026-12-01T10:00:00Z"), "parentFolderId": "F-sent"}
+        theirs = {**item("b", "c1", "2026-12-01T09:00:00Z"), "parentFolderId": "F-inbox"}
+        self.use({("GET", "/me/messages"): (200, {"value": [mine, theirs]}),
+                  ("GET", "/me/mailFolders/sentitems"): (200, {"id": "F-sent"})})
+        out = mb.graph_search(ACCOUNT, search_args())
+        self.assertEqual([(m["folder_id"], m["is_sent"]) for m in out], [("F-sent", True), ("F-inbox", False)])
+
+    def test_is_sent_falls_back_to_sender_address_when_folder_lookup_fails(self):
+        mine = {**item("a", "c1", "2026-12-01T10:00:00Z"),
+                "from": {"emailAddress": {"name": "Me", "address": "ME@contoso.com"}}}
+        self.use({("GET", "/me/messages"): (200, {"value": [mine, item("b", "c1", "2026-12-01T09:00:00Z")]})})
+        out = mb.graph_search(ACCOUNT, search_args())  # no sentitems route: Graph answers 404
+        self.assertEqual([m["is_sent"] for m in out], [True, False])
+
     def test_text_filters_use_kql_search_and_client_side_unread(self):
         fake = self.use({("GET", "/me/messages"): (200, {"value": [
             item("a", "c1", "2026-12-01T10:00:00Z", read=True),
@@ -135,7 +150,7 @@ class GraphTests(unittest.TestCase):
         fake = self.use({("GET", "/me/messages"): lambda call: next(pages)})
         out = mb.graph_search(ACCOUNT, search_args(limit=2))
         self.assertEqual([m["message_id"] for m in out], ["a", "b"])
-        self.assertEqual(len(fake.calls), 2)
+        self.assertEqual(len([c for c in fake.calls if c["path"].endswith("/me/messages")]), 2)
         self.assertEqual(fake.calls[1]["query"], {"$skiptoken": "page2"})
 
     def test_recent_groups_by_conversation(self):
