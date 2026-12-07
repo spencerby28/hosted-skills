@@ -158,6 +158,17 @@ def parse_since(args: argparse.Namespace) -> dt.date | None:
     return None
 
 
+def parse_until(args: argparse.Namespace) -> dt.date | None:
+    """--until YYYY-MM-DD: only mail received before that day (the day itself is excluded)."""
+    value = getattr(args, "until", None)
+    if not value:
+        return None
+    try:
+        return dt.date.fromisoformat(value)
+    except ValueError as exc:
+        raise BridgeError("--until must be YYYY-MM-DD") from exc
+
+
 def normalize_header(value: str | None) -> str:
     if not value:
         return ""
@@ -496,6 +507,9 @@ def build_gmail_query(args: argparse.Namespace) -> str:
     since = parse_since(args)
     if since:
         parts.append("after:" + since.strftime("%Y/%m/%d"))
+    until = parse_until(args)
+    if until:
+        parts.append("before:" + until.strftime("%Y/%m/%d"))
     if getattr(args, "unread", False):
         parts.append("is:unread")
     return " ".join(parts)
@@ -1236,6 +1250,9 @@ def imap_criteria(args: argparse.Namespace) -> list[str]:
     since = parse_since(args)
     if since:
         criteria.extend(["SINCE", since.strftime("%d-%b-%Y")])
+    until = parse_until(args)
+    if until:
+        criteria.extend(["BEFORE", until.strftime("%d-%b-%Y")])
     if args.query:
         criteria.extend(["TEXT", imap_quote(args.query)])
     if args.sender:
@@ -1655,6 +1672,7 @@ def graph_kql_value(value: str) -> str:
 def graph_query_params(args: argparse.Namespace, limit: int) -> dict[str, Any]:
     """KQL $search when any text filter is present (Graph forbids $orderby with it), else $filter."""
     since = parse_since(args)
+    until = parse_until(args)
     terms: list[str] = []
     if args.query:
         terms.append(args.query)
@@ -1669,11 +1687,15 @@ def graph_query_params(args: argparse.Namespace, limit: int) -> dict[str, Any]:
     if terms:
         if since:
             terms.append(f"received>={since.isoformat()}")
+        if until:
+            terms.append(f"received<{until.isoformat()}")
         params["$search"] = '"' + " AND ".join(terms) + '"'
         return params
     filters: list[str] = []
     if since:
         filters.append(f"receivedDateTime ge {since.isoformat()}T00:00:00Z")
+    if until:
+        filters.append(f"receivedDateTime lt {until.isoformat()}T00:00:00Z")
     if args.unread:
         filters.append("isRead eq false")
     if filters:
@@ -1730,6 +1752,21 @@ def graph_list(account: dict[str, Any], args: argparse.Namespace, limit: int) ->
 
 def graph_search(account: dict[str, Any], args: argparse.Namespace) -> list[dict[str, Any]]:
     return graph_list(account, args, args.limit)
+
+
+GRAPH_SEARCH_CAP = 250  # Graph stops paging $search (KQL) results at roughly this many, with no next link
+
+
+def graph_search_cap_warning(account: dict[str, Any], args: argparse.Namespace, count: int) -> dict[str, str] | None:
+    """Graph silently ends KQL searches near 250 results; say so instead of letting a job undercount."""
+    if count < GRAPH_SEARCH_CAP or count >= args.limit or "$search" not in graph_query_params(args, args.limit):
+        return None
+    return {
+        "account": account_id(account),
+        "warning": f"Microsoft search returned {count} messages and stopped before --limit {args.limit}. "
+        "Graph caps KQL searches near 250 results, so there may be more. "
+        "Narrow the window with --since and --until and search each window.",
+    }
 
 
 def graph_recent_threads(account: dict[str, Any], args: argparse.Namespace) -> list[dict[str, Any]]:
@@ -2152,6 +2189,7 @@ def cmd_search(args: argparse.Namespace) -> None:
     selected = select_accounts(config, args.account)
     results: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
+    warnings: list[dict[str, str]] = []
     for account in selected:
         provider = str(account.get("provider") or "").lower()
         try:
@@ -2160,13 +2198,20 @@ def cmd_search(args: argparse.Namespace) -> None:
             elif provider == "imap":
                 results.extend(imap_search(account, args))
             elif provider == "microsoft":
-                results.extend(graph_search(account, args))
+                found = graph_search(account, args)
+                results.extend(found)
+                warning = graph_search_cap_warning(account, args, len(found))
+                if warning:
+                    warnings.append(warning)
             else:
                 raise BridgeError(f"Unsupported provider: {provider}")
         except Exception as exc:
             errors.append(account_error(account, exc))
     results.sort(key=lambda item: item.get("date_iso") or item.get("date") or "", reverse=True)
-    json_print({"ok": not errors, "results": results[: args.limit], "errors": errors})
+    out: dict[str, Any] = {"ok": not errors, "results": results[: args.limit], "errors": errors}
+    if warnings:
+        out["warnings"] = warnings
+    json_print(out)
 
 
 def cmd_recent(args: argparse.Namespace) -> None:
@@ -2668,6 +2713,7 @@ def add_search_filter_args(parser: argparse.ArgumentParser, *, recipient_require
     )
     parser.add_argument("--subject", help="Filter by subject text.")
     parser.add_argument("--since", help="Start date YYYY-MM-DD.")
+    parser.add_argument("--until", help="End date YYYY-MM-DD; mail received before that day.")
     parser.add_argument("--days", type=int, help="Search back this many days.")
     parser.add_argument("--unread", action="store_true", help="Only unread messages.")
 

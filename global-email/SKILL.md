@@ -318,6 +318,11 @@ Search uses Outlook's search (`--query` takes Outlook/KQL words such as `invoice
 `hasattachments:true`); `--sender`, `--subject`, `--recipient`, `--since`, `--days`, and `--unread`
 work the same as for Gmail. `recent` groups by Outlook conversation, so threads are exact.
 
+Outlook stops a text search (`--query`, `--sender`, `--subject`, `--recipient`) after roughly 250
+results, however high `--limit` is. When that happens the result carries a `warnings` entry. For a
+bulk job, search in date windows with `--since` and `--until` (`--until` excludes the day itself)
+and split any window that comes back near 250.
+
 ### Work or school account says an admin must approve the app
 
 Some organizations, including many GoDaddy-hosted Microsoft 365 tenants, do not let users approve

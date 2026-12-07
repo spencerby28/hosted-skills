@@ -50,7 +50,7 @@ class FakeGraph:
 
 
 def search_args(**kw):
-    base = dict(query=None, sender=None, subject=None, recipient=None, since=None, days=None, unread=False,
+    base = dict(query=None, sender=None, subject=None, recipient=None, since=None, until=None, days=None, unread=False,
                 limit=25, scan_limit=100, messages_per_thread=3)
     base.update(kw)
     return argparse.Namespace(**base)
@@ -104,6 +104,27 @@ class GraphTests(unittest.TestCase):
         )
         self.assertNotIn("$orderby", q)
         self.assertEqual([m["message_id"] for m in out], ["b"])
+
+    def test_until_bounds_both_search_and_plain_listing(self):
+        kql = mb.graph_query_params(search_args(query="invoice", since="2026-01-01", until="2026-01-04"), 50)
+        self.assertEqual(kql["$search"], '"invoice AND received>=2026-01-01 AND received<2026-01-04"')
+        plain = mb.graph_query_params(search_args(since="2026-01-01", until="2026-01-04"), 50)
+        self.assertEqual(plain["$filter"],
+                         "receivedDateTime ge 2026-01-01T00:00:00Z and receivedDateTime lt 2026-01-04T00:00:00Z")
+        with self.assertRaises(mb.BridgeError):
+            mb.graph_query_params(search_args(until="soon"), 50)
+
+    def test_until_for_gmail_and_imap(self):
+        self.assertIn("before:2026/01/04", mb.build_gmail_query(search_args(until="2026-01-04")))
+        self.assertEqual(mb.imap_criteria(search_args(until="2026-01-04"))[-2:], ["BEFORE", "04-Jan-2026"])
+
+    def test_search_warns_when_graph_stops_at_its_cap(self):
+        args = search_args(query="invoice", limit=1000)
+        self.assertIsNone(mb.graph_search_cap_warning(ACCOUNT, args, 100))
+        self.assertIsNone(mb.graph_search_cap_warning(ACCOUNT, search_args(limit=1000), 275))  # plain listing pages fully
+        self.assertIsNone(mb.graph_search_cap_warning(ACCOUNT, search_args(query="x", limit=275), 275))  # limit reached
+        warning = mb.graph_search_cap_warning(ACCOUNT, args, 275)
+        self.assertIn("--until", warning["warning"])
 
     def test_paging_follows_next_link_until_limit(self):
         next_url = mb.GRAPH_BASE + "/me/messages?$skiptoken=page2"
