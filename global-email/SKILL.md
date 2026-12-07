@@ -242,6 +242,13 @@ Yahoo Mail uses IMAP for read/drafts and SMTP for send, like iCloud. The user ne
 2. Turn on two-step verification if Yahoo asks for it.
 3. Choose **Generate app password** (sometimes under **Other ways to sign in**), name it
    "Global Email", and generate it.
+
+   If the Security page has no app password option at all (no **Generate app password**, and nothing
+   about external connections), stop here: Yahoo does not offer app passwords on every account (Yahoo
+   help article SLN15241 says so), and Global Email cannot read that account without one. One user
+   had two-step verification and a passkey on and still saw no option. Tell the user plainly, and do not try
+   their normal Yahoo password. Their choices are to ask Yahoo support to enable app passwords for the
+   account, or to use another mailbox with Global Email, such as Gmail or Outlook.
 4. Store it locally. Do not paste it into chat. On macOS:
 
 ```bash
@@ -645,6 +652,7 @@ Check that the password is an app-specific password, not the Apple Account passw
 
 Use an app password generated at Yahoo Account Security, not the normal Yahoo password, and make sure
 `email` is the full address. A new app password can take a few minutes to start working.
+If the Security page never shows an app password option, see the note under Yahoo Mail Setup step 3.
 
 ### iCloud SMTP send fails
 
