@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.0 (2026-12-07)
+
+- Outlook results now say whether each message was sent by you (is_sent) and which folder it is in (folder_id)
+- Guide: says what to do when Yahoo shows no app password option
+
 ## 0.8.1 (2026-12-07)
 
 - Outlook search now warns when it stops near 250 results instead of silently returning fewer; new --until lets you search in date windows
