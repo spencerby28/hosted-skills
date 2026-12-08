@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.0 (2026-12-08)
+
+- New: global-email update installs the newest version in place. It checks the download first, keeps a backup, and puts the old files back if anything fails. Your accounts and passwords are not touched
+- Older versions (before 0.10.0) have no update command: update by hand once using 'Updating An Existing Install' in the guide, then use global-email update from then on
+
 ## 0.9.0 (2026-12-07)
 
 - Outlook results now say whether each message was sent by you (is_sent) and which folder it is in (folder_id)

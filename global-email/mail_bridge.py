@@ -23,7 +23,7 @@ import sys
 from typing import Any, Iterable
 import uuid
 
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 
 
 def default_home() -> Path:
