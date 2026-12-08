@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.1 (2026-12-08)
+
+- When Gmail or another mail service rejects a request, you now get a short error message in the normal output instead of only a Python crash; reading an iCloud or Yahoo message that is no longer there now says it was not found
+
 ## 0.10.0 (2026-12-08)
 
 - New: global-email update installs the newest version in place. It checks the download first, keeps a backup, and puts the old files back if anything fails. Your accounts and passwords are not touched
