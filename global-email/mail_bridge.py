@@ -20,6 +20,7 @@ import shutil
 import smtplib
 import subprocess
 import sys
+import traceback
 from typing import Any, Iterable
 import uuid
 
@@ -1338,6 +1339,13 @@ def imap_read(
                 raw = item[1]
                 break
         if raw is None:
+            # A server answers OK with no data when the UID is not in the selected mailbox.
+            if not any(data):
+                raise BridgeError(
+                    f"Message not found: {account_id(account)} has no message with UID {message_id} in "
+                    f"{account.get('mailbox') or 'INBOX'}. Use a message_id from a search of this same account; "
+                    "the message may also have been moved or deleted."
+                )
             raise BridgeError(f"Malformed IMAP read response for UID {message_id}.")
         msg = email.message_from_bytes(raw)
         headers = headers_from_message(msg)
@@ -2193,7 +2201,7 @@ def cmd_config_template(_: argparse.Namespace) -> None:
     )
 
 
-def account_error(account: dict[str, Any], exc: Exception) -> dict[str, str]:
+def error_text(exc: Exception) -> str:
     if isinstance(exc, BridgeError):
         error = str(exc)
     else:
@@ -2201,6 +2209,11 @@ def account_error(account: dict[str, Any], exc: Exception) -> dict[str, str]:
     error = " ".join(error.split())
     if len(error) > 500:
         error = error[:497].rstrip() + "..."
+    return error
+
+
+def account_error(account: dict[str, Any], exc: Exception) -> dict[str, str]:
+    error = error_text(exc)
     RUN_ERROR_KINDS.append(f"{str(account.get('provider') or 'unknown').lower()}:{error_kind(error)}")
     return {"account": account_id(account), "error": error}
 
@@ -3125,8 +3138,11 @@ def main(argv: Iterable[str] | None = None) -> int:
         json_print({"ok": False, "error": str(exc)})
         return 2
     except Exception as exc:
-        top_error = type(exc).__name__
-        raise
+        # Mail library errors (HttpError, IMAP4.error, SMTPException) end up here.
+        top_error = error_text(exc)
+        traceback.print_exc()
+        json_print({"ok": False, "error": top_error})
+        return 1
     finally:
         record_run(args, ok, top_error, started)
 

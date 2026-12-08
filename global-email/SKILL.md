@@ -656,6 +656,14 @@ When the user asks for email help:
 
 ## Troubleshooting
 
+### A command fails with `"ok": false`
+
+The `error` field says what went wrong. For a failure inside a mail library (for example
+`HttpError` or `IMAP4.error`) the exit code is 1 and the traceback is also printed to stderr.
+`read` needs a `message_id` from a search of the same account; "not found" can also mean the
+message was moved or deleted, so search again. A failed `send` or `create-event` does not prove
+nothing went out: check Sent mail or the calendar before trying again.
+
 ### Google says the app has not completed verification
 
 The OAuth app is in Testing mode and the signed-in Gmail address is not a test user. Add the exact Gmail address under **Google Auth Platform > Audience > Test users**, then rerun `setup-gmail`.
