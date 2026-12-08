@@ -556,13 +556,45 @@ Then wait for a clear instruction like "send it".
 
 ## Updating An Existing Install
 
-The latest guide is always at https://skills.sb28.ai/global-email/SKILL.md. Check `version` in the
-installed `package.json` (for example `~/.global-email/package/package.json`) against what the
-guide describes.
+The latest guide is always at https://skills.sb28.ai/global-email/SKILL.md. Installs check for a
+newer release once a day, when a command starts. While an update is waiting, every command's JSON
+result includes `update_available` (installed version, latest version, notes) and prints a one-line
+notice. When you see it, tell the user in plain words what changed (the `notes`) and offer to update.
+Turn the check off with `GLOBAL_EMAIL_UPDATE_CHECK=0` or `"update_check": false` at the top of
+`accounts.json`.
 
-Installs from the password-protected package (`~/.global-email/package`) update in place. The user's
-config, tokens and passwords live outside that folder and are not touched. Ask the user for the
-download password if you do not have it:
+### Version 0.10.0 or newer: one command
+
+```bash
+global-email update --check   # is a newer version out? changes nothing
+global-email update           # install it in place
+```
+
+`update` downloads the toolkit ZIP from skills.sb28.ai, checks it against the checksum published beside
+it and against the version the release server reports, test-loads the new code, and only then replaces
+the program files. It needs no download password. The user's config, tokens and passwords are not
+touched. It installs new Python requirements when they changed. If any step fails it restores the old
+files and says why; the previous files are also kept in `.update-backup` inside the install folder.
+`CHANGELOG.md` in the install folder lists what changed in each version. It refuses to run in a git
+checkout (use `git pull` there), and `--force` reinstalls the newest version over a damaged copy.
+
+### Older than 0.10.0: update by hand once
+
+Those versions have no `update` command. Check `version` in the installed `package.json` or in
+`mail_bridge.py`. After this one manual update, `global-email update` does the rest.
+
+Installs from the public toolkit ZIP (files directly in `~/.global-email`):
+
+```bash
+cd ~/.global-email
+curl -L -o global-email-toolkit.zip https://skills.sb28.ai/global-email/global-email-toolkit.zip
+python3 -m zipfile -e global-email-toolkit.zip .
+chmod +x ~/.global-email/global-email
+~/.global-email/global-email accounts
+```
+
+Installs from the password-protected package (`~/.global-email/package`) update in place. Ask the
+user for the download password if you do not have it:
 
 ```bash
 curl -fsSL -H "Authorization: Bearer PASSWORD" \
@@ -576,13 +608,6 @@ global-email accounts
 ```
 
 `setup-venv` installs any new Python requirements. If `accounts` fails, move `package.old` back.
-`~/.global-email/package/CHANGELOG.md` lists what changed in each version; tell the user in plain words.
-
-Installs check for a newer release once a day, when a command starts. While an update is waiting,
-every command's JSON result includes `update_available` (installed version, latest version, notes) and
-prints a one-line notice. When you see it, tell the user and offer to update. Turn the check off with
-`GLOBAL_EMAIL_UPDATE_CHECK=0` or `"update_check": false` at the top of `accounts.json`.
-Installs from the public toolkit ZIP update by downloading the ZIP again into the same folder.
 
 ## Feedback And Usage Records
 

@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import smtplib
 import subprocess
 import sys
@@ -2705,16 +2706,180 @@ def check_for_update(config_path: Path, now: dt.datetime | None = None) -> dict[
                 "installed": __version__,
                 "latest": latest["version"],
                 "notes": str(latest.get("notes") or "")[:500],
-                "how": "Follow 'Updating An Existing Install' in https://skills.sb28.ai/global-email/SKILL.md",
+                "how": "Run: global-email update",
             }
             print(
                 f"global-email: version {latest['version']} is available (installed {__version__}). "
-                "See 'Updating An Existing Install' in https://skills.sb28.ai/global-email/SKILL.md",
+                "Run: global-email update",
                 file=sys.stderr,
             )
         return UPDATE_NOTICE
     except Exception:
         return None
+
+
+# --- Self-update ----------------------------------------------------------------------
+# `global-email update` downloads the public toolkit ZIP, checks it against the checksum
+# published beside it and against the version the release server reports, test-loads the new
+# code, then swaps the files in place. Accounts, tokens and passwords live outside the install
+# folder and are never touched. The old files are kept in <install folder>/.update-backup.
+UPDATE_BASE_URL = os.environ.get("GLOBAL_EMAIL_UPDATE_URL", "https://skills.sb28.ai/global-email").rstrip("/")
+UPDATE_ZIP_NAME = "global-email-toolkit.zip"
+UPDATE_FILES = ("mail_bridge.py", "requirements.txt", "global-email", "bin/global-email", "accounts.example.json",
+                "package.json", "CHANGELOG.md")
+UPDATE_ALWAYS = ("mail_bridge.py", "requirements.txt")  # other files are replaced only if this install has them
+UPDATE_MAX_BYTES = 10 * 1024 * 1024
+UPDATE_PROBE = (
+    "import importlib.util, sys\n"
+    "spec = importlib.util.spec_from_file_location('global_email_probe', sys.argv[1])\n"
+    "mod = importlib.util.module_from_spec(spec)\n"
+    "sys.modules['global_email_probe'] = mod\n"
+    "spec.loader.exec_module(mod)\n"
+    "print(mod.__version__)\n"
+)
+
+
+def update_download(url: str, limit: int = UPDATE_MAX_BYTES) -> bytes:
+    import urllib.request
+
+    request = urllib.request.Request(url, headers={"user-agent": f"global-email/{__version__}"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit:
+        raise BridgeError(f"{url} is larger than expected; nothing was changed.")
+    return data
+
+
+def update_probe_version(script: Path) -> str:
+    """Load a mail_bridge.py in a clean interpreter and return its __version__ (proves it imports)."""
+    result = subprocess.run([sys.executable, "-I", "-B", "-c", UPDATE_PROBE, str(script)],
+                            capture_output=True, text=True, timeout=60)
+    if result.returncode != 0:
+        tail = (result.stderr.strip().splitlines() or ["no error text"])[-1]
+        raise BridgeError(f"The new version does not load here ({tail}). Nothing was changed.")
+    return result.stdout.strip()
+
+
+def update_install_requirements(requirements: Path) -> None:
+    uv = shutil.which("uv")
+    command = ([uv, "pip", "install", "--python", sys.executable, "-r", str(requirements)] if uv
+               else [sys.executable, "-m", "pip", "install", "-q", "-r", str(requirements)])
+    result = subprocess.run(command, capture_output=True, text=True, timeout=900)
+    if result.returncode != 0:
+        tail = (result.stderr.strip().splitlines() or ["no error text"])[-1]
+        raise BridgeError(f"Could not install the new requirements ({tail}).")
+
+
+def update_install_dir() -> Path:
+    return Path(__file__).resolve().parent
+
+
+def update_restore(backup: Path, install_dir: Path, replaced: list[str]) -> None:
+    for name in replaced:
+        dest, saved = install_dir / name, backup / name
+        if saved.exists():
+            shutil.copy2(saved, dest)
+        else:
+            dest.unlink(missing_ok=True)
+
+
+def cmd_update(args: argparse.Namespace) -> None:
+    global UPDATE_NOTICE
+    import hashlib
+    import io
+    import tempfile
+    import zipfile
+
+    install_dir = update_install_dir()
+    if (install_dir / "scripts" / "release.py").exists():
+        raise BridgeError("This is a source checkout, not an installed copy. Update it with git pull.")
+    try:
+        latest = fetch_latest_release(timeout=15)
+    except Exception as exc:
+        raise BridgeError(f"Could not reach the update server ({type(exc).__name__}). Nothing was changed.") from exc
+    if not latest:
+        raise BridgeError("The update server did not report a version. Nothing was changed.")
+    target = str(latest["version"])
+    newer = version_tuple(target) > version_tuple(__version__)
+    if args.check:
+        json_print({"ok": True, "installed": __version__, "latest": target, "update_available": newer,
+                    "notes": str(latest.get("notes") or "")})
+        return
+    if not newer and not (args.force and version_tuple(target) >= version_tuple(__version__)):
+        json_print({"ok": True, "updated": False, "installed": __version__, "latest": target,
+                    "message": "Already up to date."})
+        return
+    if not os.access(install_dir, os.W_OK):
+        raise BridgeError(f"No permission to write to {install_dir}. Nothing was changed.")
+
+    base = f"{UPDATE_BASE_URL}/{UPDATE_ZIP_NAME}"
+    try:
+        archive = update_download(base)
+        expected = update_download(base + ".sha256", limit=1024).decode("ascii", "replace").split()[0].lower()
+    except BridgeError:
+        raise
+    except Exception as exc:
+        raise BridgeError(f"Could not download the update ({type(exc).__name__}). Nothing was changed.") from exc
+    if hashlib.sha256(archive).hexdigest() != expected:
+        raise BridgeError("The downloaded update does not match its checksum, so it was not installed. "
+                          "The site may still be publishing the release; try again in a few minutes.")
+    try:
+        bundle = zipfile.ZipFile(io.BytesIO(archive))
+        if bundle.testzip() is not None:
+            raise BridgeError("The downloaded update is damaged. Nothing was changed.")
+        names = set(bundle.namelist())
+        if any(bundle.getinfo(name).file_size > UPDATE_MAX_BYTES for name in UPDATE_FILES if name in names):
+            raise BridgeError("The downloaded update has an oversized file. Nothing was changed.")
+        members = {name: bundle.read(name) for name in UPDATE_FILES if name in names}
+    except zipfile.BadZipFile as exc:
+        raise BridgeError("The downloaded update is not a valid ZIP. Nothing was changed.") from exc
+    if "mail_bridge.py" not in members:
+        raise BridgeError("The downloaded update has no mail_bridge.py. Nothing was changed.")
+
+    stage = Path(tempfile.mkdtemp(prefix=".update-", dir=install_dir))
+    try:
+        for name, data in members.items():
+            (stage / name).parent.mkdir(parents=True, exist_ok=True)
+            (stage / name).write_bytes(data)
+        staged_version = update_probe_version(stage / "mail_bridge.py")
+        if staged_version != target:
+            raise BridgeError(f"The downloaded update is version {staged_version} but the newest release is "
+                              f"{target}. The site may still be publishing; try again in a few minutes.")
+        plan = [name for name in members if name in UPDATE_ALWAYS or (install_dir / name).exists()]
+        old_requirements = install_dir / "requirements.txt"
+        deps_changed = "requirements.txt" in members and (
+            not old_requirements.exists() or old_requirements.read_bytes() != members["requirements.txt"])
+        backup = install_dir / ".update-backup"
+        shutil.rmtree(backup, ignore_errors=True)
+        for name in plan:
+            if (install_dir / name).exists():
+                (backup / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(install_dir / name, backup / name)
+        replaced: list[str] = []
+        try:
+            for name in plan:
+                dest = install_dir / name
+                mode = dest.stat().st_mode & 0o777 if dest.exists() else (0o755 if name.endswith("global-email") else 0o644)
+                fresh = dest.with_name(dest.name + ".new")
+                shutil.copyfile(stage / name, fresh)
+                os.chmod(fresh, mode)
+                os.replace(fresh, dest)
+                replaced.append(name)
+            if deps_changed:
+                update_install_requirements(install_dir / "requirements.txt")
+            if update_probe_version(install_dir / "mail_bridge.py") != target:
+                raise BridgeError("The installed copy did not report the new version.")
+        except BaseException:
+            update_restore(backup, install_dir, replaced)
+            raise
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    (GLOBAL_EMAIL_HOME / "update-check.json").unlink(missing_ok=True)
+    UPDATE_NOTICE = None
+    json_print({"ok": True, "updated": True, "from": __version__, "to": target,
+                "notes": str(latest.get("notes") or ""), "files": plan, "dependencies_installed": deps_changed,
+                "backup": str(backup), "changelog": str(install_dir / "CHANGELOG.md")
+                if (install_dir / "CHANGELOG.md").exists() else None})
 
 
 def add_common_config_arg(parser: argparse.ArgumentParser) -> None:
@@ -2926,6 +3091,14 @@ def build_parser() -> argparse.ArgumentParser:
     feedback.add_argument("--message-file", help="Read the message from a file, or '-' for stdin.")
     feedback.add_argument("--command", dest="command_name", help="The global-email command it is about, if any.")
     feedback.set_defaults(func=cmd_feedback)
+
+    update = sub.add_parser(
+        "update",
+        help="Install the newest release in place. Accounts, tokens and passwords are not touched.",
+    )
+    update.add_argument("--check", action="store_true", help="Only report whether a newer version is out.")
+    update.add_argument("--force", action="store_true", help="Reinstall the newest version even if you have it.")
+    update.set_defaults(func=cmd_update)
 
     telemetry = sub.add_parser("telemetry", help="Show whether usage records are on and exactly what is sent.")
     add_common_config_arg(telemetry)

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -31,7 +32,9 @@ REPO = PKG.parent                                   # .../hosted-skills
 REGISTRY = Path("~/dev/sv-pkg-registry").expanduser()
 TELEMETRY = Path("~/dev/global-email-telemetry").expanduser()
 LATEST_URL = "https://global-email.sb28.ai/v1/latest"
-ZIP_FILES = ["mail_bridge.py", "global-email", "requirements.txt", "accounts.example.json"]
+ZIP_FILES = ["mail_bridge.py", "global-email", "bin/global-email", "requirements.txt", "accounts.example.json",
+             "package.json", "CHANGELOG.md"]
+ZIP_NAME = "global-email-toolkit.zip"
 
 
 def say(msg: str) -> None:
@@ -102,9 +105,12 @@ def run_tests() -> None:
 
 
 def build_zip() -> None:
-    with zipfile.ZipFile(PKG / "global-email-toolkit.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+    """The public ZIP, plus its sha256 beside it: `global-email update` refuses a ZIP that does not match."""
+    path = PKG / ZIP_NAME
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
         for name in ZIP_FILES:
             archive.write(PKG / name, name)
+    (PKG / (ZIP_NAME + ".sha256")).write_text(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {ZIP_NAME}\n")
 
 
 def pnpm_path() -> str:
@@ -141,7 +147,7 @@ def main() -> None:
     if vt(new) <= vt(old):
         sys.exit(f"[release] {new} is not newer than {old}")
     say(f"{old} -> {new}")
-    touched = [PKG / n for n in ("mail_bridge.py", "package.json", "CHANGELOG.md", "global-email-toolkit.zip")]
+    touched = [PKG / n for n in ("mail_bridge.py", "package.json", "CHANGELOG.md", ZIP_NAME, ZIP_NAME + ".sha256")]
     saved = {path: path.read_bytes() if path.exists() else None for path in touched}
     set_version(new, args.notes)
     try:
