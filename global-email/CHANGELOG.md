@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.0 (2026-12-08)
+
+- Errors are no longer silent: every error is kept in a small log on your machine, and an error the guide does not explain now tells the agent to report it with global-email feedback --last-error
+
 ## 0.10.1 (2026-12-08)
 
 - When Gmail or another mail service rejects a request, you now get a short error message in the normal output instead of only a Python crash; reading an iCloud or Yahoo message that is no longer there now says it was not found
