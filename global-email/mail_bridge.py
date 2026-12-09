@@ -75,9 +75,19 @@ class BridgeError(Exception):
 UPDATE_NOTICE: dict[str, Any] | None = None
 
 
+# Set when this run hit an error the guide has no category for (see log_local_error).
+UNEXPLAINED_ERROR = False
+UNEXPLAINED_HINT = (
+    "This error is not one the guide explains, and the maintainer is not told about errors automatically. "
+    "Tell them with: global-email feedback --last-error"
+)
+
+
 def json_print(data: Any) -> None:
     if UPDATE_NOTICE and isinstance(data, dict) and "update_available" not in data:
         data = {**data, "update_available": UPDATE_NOTICE}
+    if UNEXPLAINED_ERROR and isinstance(data, dict) and "report_hint" not in data:
+        data = {**data, "report_hint": UNEXPLAINED_HINT}
     print(json.dumps(data, indent=2, sort_keys=True, default=str))
 
 
@@ -2215,6 +2225,7 @@ def error_text(exc: Exception) -> str:
 def account_error(account: dict[str, Any], exc: Exception) -> dict[str, str]:
     error = error_text(exc)
     RUN_ERROR_KINDS.append(f"{str(account.get('provider') or 'unknown').lower()}:{error_kind(error)}")
+    log_local_error(error, exc)
     return {"account": account_id(account), "error": error}
 
 
@@ -2470,6 +2481,63 @@ def error_kind(message: str) -> str:
     return "other"
 
 
+# Every error is written to a small log that stays on this machine (nothing is sent). An error with no
+# category ("other") also adds a report_hint to the result, so the agent reports it with
+# `global-email feedback --last-error`, which is sent on purpose and shown in full.
+ERROR_LOG_MAX = 50
+CURRENT_COMMAND = "unknown"
+LONG_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_\-=+/]{24,}")
+
+
+def redact_error_text(text: str) -> str:
+    """Drop what could identify a person or a message: addresses, home folders, long ids and tokens."""
+    text = EMAIL_PATTERN.sub("<email>", text)
+    text = text.replace(str(Path.home()), "~")
+    text = LONG_TOKEN_PATTERN.sub("<id>", text)
+    return " ".join(text.split())[:500]
+
+
+def error_log_path() -> Path:
+    return GLOBAL_EMAIL_HOME / "errors.jsonl"
+
+
+def log_local_error(text: str, exc: BaseException | None = None) -> None:
+    global UNEXPLAINED_ERROR
+    if CURRENT_COMMAND in {"feedback", "telemetry"}:
+        return  # a failed report must not become the "last error" the next report attaches
+    kind = error_kind(text)
+    if kind == "other":
+        UNEXPLAINED_ERROR = True
+    try:
+        frames = [f"{Path(f.filename).name}:{f.lineno} {f.name}"
+                  for f in traceback.extract_tb(exc.__traceback__)[-4:]] if exc is not None else []
+        entry = {
+            "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "version": __version__,
+            "command": CURRENT_COMMAND,
+            "kind": kind,
+            "type": type(exc).__name__ if exc is not None else None,
+            "error": redact_error_text(text),
+            "where": frames,
+        }
+        path = error_log_path()
+        try:
+            lines = path.read_text().splitlines()
+        except OSError:
+            lines = []
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join([*lines[-(ERROR_LOG_MAX - 1):], json.dumps(entry)]) + "\n")
+    except Exception:
+        pass  # logging must never turn one error into two
+
+
+def last_logged_error() -> dict[str, Any] | None:
+    try:
+        return json.loads(error_log_path().read_text().splitlines()[-1])
+    except Exception:
+        return None
+
+
 def detect_agent() -> str:
     explicit = os.environ.get("GLOBAL_EMAIL_CLIENT", "").strip().lower()
     if explicit:
@@ -2629,6 +2697,8 @@ def cmd_telemetry(args: argparse.Namespace) -> None:
             "sends": "per command: command name, success, error type, duration, number of accounts per provider, "
             "agent, version, OS, random install id. Never email content, addresses, search terms or message ids.",
             "turn_off": 'GLOBAL_EMAIL_TELEMETRY=0, or "telemetry": false at the top of accounts.json',
+            "local_error_log": f"{error_log_path()} keeps the last {ERROR_LOG_MAX} errors on this machine only; "
+            "nothing in it is sent unless you run: global-email feedback --last-error",
             "last_record": last,
         }
     )
@@ -2639,12 +2709,23 @@ def cmd_feedback(args: argparse.Namespace) -> None:
         message = sys.stdin.read() if args.message_file == "-" else Path(args.message_file).expanduser().read_text()
     else:
         message = args.message or ""
+    command_name, kind = args.command_name, args.kind
+    if args.last_error:
+        entry = last_logged_error()
+        if not entry:
+            raise BridgeError("No error has been logged on this install, so there is nothing to attach.")
+        detail = (f"[last error on this install] command={entry.get('command')} version={entry.get('version')} "
+                  f"kind={entry.get('kind')} type={entry.get('type')} at={' <- '.join(entry.get('where') or [])} "
+                  f"error: {entry.get('error')}")
+        message = f"{message.strip()}\n{detail}" if message.strip() else detail
+        command_name = command_name or entry.get("command")
+        kind = "bug" if kind == "other" else kind
     message = EMAIL_PATTERN.sub("<email>", message).strip()
     if not message:
-        raise BridgeError("feedback needs --message or --message-file.")
-    payload = {**telemetry_envelope(install_id() or str(uuid.uuid4())), "kind": args.kind, "message": message[:4000]}
-    if args.command_name:
-        payload["command"] = args.command_name
+        raise BridgeError("feedback needs --message, --message-file or --last-error.")
+    payload = {**telemetry_envelope(install_id() or str(uuid.uuid4())), "kind": kind, "message": message[:4000]}
+    if command_name:
+        payload["command"] = command_name
     try:
         status, body = post_json("/v1/feedback", payload, timeout=10)
     except Exception as exc:
@@ -3102,6 +3183,9 @@ def build_parser() -> argparse.ArgumentParser:
     feedback.add_argument("--kind", choices=["bug", "idea", "praise", "other"], default="other")
     feedback.add_argument("--message", help="What happened or what is needed. Never include email content.")
     feedback.add_argument("--message-file", help="Read the message from a file, or '-' for stdin.")
+    feedback.add_argument("--last-error", action="store_true",
+                          help="Attach the last error logged on this install (type, where, redacted text). "
+                          "Shown in full in the output.")
     feedback.add_argument("--command", dest="command_name", help="The global-email command it is about, if any.")
     feedback.set_defaults(func=cmd_feedback)
 
@@ -3126,6 +3210,9 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     started = time.monotonic()
+    global CURRENT_COMMAND, UNEXPLAINED_ERROR
+    CURRENT_COMMAND = str(getattr(args, "command", "unknown") or "unknown")
+    UNEXPLAINED_ERROR = False
     RUN_ERROR_KINDS.clear()
     check_for_update(Path(getattr(args, "config", CONFIG_PATH)).expanduser())
     ok, top_error = False, None
@@ -3135,11 +3222,13 @@ def main(argv: Iterable[str] | None = None) -> int:
         return 0
     except BridgeError as exc:
         top_error = str(exc)
+        log_local_error(top_error, exc)
         json_print({"ok": False, "error": str(exc)})
         return 2
     except Exception as exc:
         # Mail library errors (HttpError, IMAP4.error, SMTPException) end up here.
         top_error = error_text(exc)
+        log_local_error(top_error, exc)
         traceback.print_exc()
         json_print({"ok": False, "error": top_error})
         return 1

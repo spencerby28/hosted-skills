@@ -624,6 +624,18 @@ global-email feedback --kind bug --command create-draft \
 tried. Never include message content, subjects, names or anything from the user's mail; email
 addresses are removed automatically before sending. Tell the user when you send feedback.
 
+**Unexplained errors.** Usage records only say that an error of some broad type happened, never what
+it was. Every error is also written to `errors.jsonl` in the data folder, `~/.global-email` (the last 50, on this
+machine only, with addresses, ids and home folders removed). When an error has no category the guide
+knows, the result carries a `report_hint`. Tell the user, then report it:
+
+```bash
+global-email feedback --last-error                       # sends the last logged error's type, where it happened, redacted text
+global-email feedback --last-error --message "what I was doing: reading a message by id"
+```
+
+The output shows exactly what was sent. Do not add message content, subjects or names.
+
 **Usage records.** After each command the tool sends one small record in the background: the command
 name, whether it worked, the type of any error (for example `microsoft:auth`), how long it took,
 how many accounts of each provider are configured, which agent ran it, the version, the OS, and a
@@ -658,7 +670,8 @@ When the user asks for email help:
 
 ### A command fails with `"ok": false`
 
-The `error` field says what went wrong. For a failure inside a mail library (for example
+The `error` field says what went wrong. If the result also has `report_hint`, the error is one the guide
+does not explain: run `global-email feedback --last-error` so the maintainer hears about it. For a failure inside a mail library (for example
 `HttpError` or `IMAP4.error`) the exit code is 1 and the traceback is also printed to stderr.
 `read` needs a `message_id` from a search of the same account; "not found" can also mean the
 message was moved or deleted, so search again. A failed `send` or `create-event` does not prove
